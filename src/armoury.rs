@@ -260,7 +260,7 @@ fn carbine() -> Build {
         g.block(Transform::from_translation(at(0.528, 0.055) + out).with_rotation(Quat::from_rotation_z(a)), Vec3::new(0.0012, 0.003, 0.026), 0.0002, Vec3::splat(0.004));
     }
     // A rail along the top of all of it.
-    for k in 0..38 {
+    for k in 0..36 {
         let f = -0.024 + 0.0118 * k as f32;
         if (0.178..0.182).contains(&f) {
             continue;
@@ -609,14 +609,20 @@ fn lifter() -> Build {
 /// How thick the bars are that the hands close round, m.
 pub const GRIP: f32 = 0.0165;
 pub const FORE: f32 = 0.0235;
+/// How fine the player's own hands are sculpted, m.
+pub const CELL: f32 = 0.0020;
+
+/// What gloves are made of: the back, the palm and the tips, the guards.
+static GLOVE: LazyLock<[Vec3; 3]> = LazyLock::new(|| [srgb(0.37, 0.365, 0.33), srgb(0.235, 0.215, 0.185), srgb(0.14, 0.14, 0.14)]);
 
 /// A gloved hand round a bar of this radius that stands along y: the back
 /// of the hand behind it (+z), the right hand's fingers going round its
-/// front from the right. `points`: the forefinger lies along instead.
+/// front from the right. `points`: the forefinger lies along the gun
+/// instead, whose grip leans back by so much.
 /// Sculpted in cells of `fine` m.
-pub fn glove(right: bool, radius: f32, points: bool, fine: f32) -> Model {
+pub fn glove(right: bool, radius: f32, points: Option<f32>, fine: f32) -> Model {
     let m = if right { 1.0 } else { -1.0 };
-    let (knit, leather, hard) = (srgb(0.52, 0.47, 0.37), srgb(0.36, 0.30, 0.23), srgb(0.17, 0.17, 0.17));
+    let [knit, leather, hard] = *GLOVE;
     let on = |angle: f32, y: f32, out: f32| {
         let a = angle.to_radians();
         Vec3::new(m * a.cos() * out, y, -a.sin() * out)
@@ -634,8 +640,12 @@ pub fn glove(right: bool, radius: f32, points: bool, fine: f32) -> Model {
         // The bones to the knuckles show on the back of the hand.
         c.color = knit;
         c.cone(palm.lerp(wrist, 0.35).with_y(y * 0.45), knuckle, 0.0135, thick * 1.12, 0.010);
-        if k == 0 && points {
-            let (a, b) = (knuckle + Vec3::new(m * 0.001, 0.003, -0.036), knuckle + Vec3::new(-m * 0.009, 0.002, -0.061));
+        if let Some(lean) = points
+            && k == 0
+        {
+            // Level with the gun, and a little down to the trigger.
+            let level = |x: f32, y: f32, z: f32| knuckle + Quat::from_rotation_x(-lean) * Vec3::new(m * x, y, z);
+            let (a, b) = (level(0.001, -0.002, -0.036), level(-0.010, -0.008, -0.060));
             c.cone(knuckle, a, thick * 1.1, thick * 0.95, 0.004);
             c.color = leather;
             c.cone(a, b, thick * 0.95, thick * 0.80, 0.0015);
@@ -664,7 +674,7 @@ pub fn glove(right: bool, radius: f32, points: bool, fine: f32) -> Model {
         let at = on(-14.0, y, radius + thick * 0.82 + 0.0145);
         c.egg(at, Vec3::new(0.0075, thick * 0.92, if k == 3 { 0.010 } else { 0.0125 }), 0.0025);
     }
-    Model::one(Finish::Cloth, c.shape(fine))
+    Model::one(Finish::Skin, c.shape(fine))
 }
 
 /// Where the forearm begins.
@@ -672,17 +682,117 @@ pub fn wrist(right: bool, radius: f32) -> Vec3 {
     Vec3::new(if right { 1.0 } else { -1.0 } * (0.010 + radius * 0.4), -0.018, radius + 0.066)
 }
 
+/// The left hand under a long gun's fore-end, in the same frame as
+/// [`glove`]: palm below, fingers up the far side, the thumb along the near
+/// one, and the wrist where the forearm comes from.
+pub fn cradle(fine: f32) -> Model {
+    let [knit, leather, hard] = *GLOVE;
+    // Thought out as seen along the gun: right, up, forward.
+    let on = |x: f32, y: f32, f: f32| Vec3::new(y, f, -x);
+    let mut c = Clay { color: knit, folds: (0.0005, 0.010), ..default() };
+    let wrist = on(CRADLE.x, CRADLE.y, CRADLE.z);
+    // Four fingers: knuckle, two joints, tip; how thick.
+    let fingers = [
+        ([on(-0.004, -0.0420, 0.044), on(0.036, -0.0250, 0.058), on(0.0405, 0.0010, 0.064), on(0.0330, 0.0200, 0.066)], 0.0102),
+        ([on(0.002, -0.0435, 0.021), on(0.040, -0.0235, 0.036), on(0.0415, 0.0050, 0.041), on(0.0320, 0.0240, 0.042)], 0.0106),
+        ([on(0.003, -0.0425, -0.002), on(0.039, -0.0240, 0.012), on(0.0410, 0.0030, 0.017), on(0.0320, 0.0220, 0.018)], 0.0101),
+        ([on(0.000, -0.0400, -0.023), on(0.033, -0.0270, -0.011), on(0.0390, -0.0060, -0.007), on(0.0350, 0.0120, -0.006)], 0.0090),
+    ];
+    // The palm: a bone to each knuckle, and flesh between them.
+    for (k, ([knuckle, ..], thick)) in fingers.iter().enumerate() {
+        c.cone(wrist.lerp(*knuckle, 0.10), *knuckle, 0.0165, thick * 1.12, if k == 0 { 0.0 } else { 0.012 });
+    }
+    for ([knuckle, a, b, tip], thick) in fingers {
+        c.color = knit;
+        c.cone(knuckle, a, thick * 1.05, thick * 0.94, 0.005);
+        c.egg(a, Vec3::splat(thick * 1.04), 0.003);
+        c.cone(a, b, thick * 0.94, thick * 0.88, 0.002);
+        c.color = leather;
+        c.cone(b.lerp(tip, 0.1), tip, thick * 0.93, thick * 0.80, 0.0008);
+        // A seam where the tip is sewn on, and a guard on the knuckle.
+        c.color = hard;
+        c.cone(b.lerp(tip, 0.06), b.lerp(tip, 0.10), thick * 0.97, thick * 0.97, 0.0006);
+        c.cone(knuckle.lerp(a, 0.30) + (knuckle - b) * 0.10, knuckle.lerp(a, 0.72) + (knuckle - b) * 0.10, thick * 0.82, thick * 0.78, 0.0015);
+    }
+    // The thumb: its ball on the palm, then two bones forward along the gun.
+    let thumb = [on(-0.046, -0.044, -0.030), on(-0.0465, -0.018, 0.010), on(-0.0405, 0.003, 0.041), on(-0.0360, 0.0105, 0.068)];
+    c.color = knit;
+    c.cone(wrist.lerp(thumb[0], 0.4), thumb[0], 0.0190, 0.0190, 0.012);
+    c.cone(thumb[0], thumb[1], 0.0185, 0.0140, 0.012);
+    // The web between it and the forefinger.
+    c.cone(thumb[0].lerp(thumb[1], 0.7), fingers[0].0[0].lerp(wrist, 0.30), 0.0110, 0.0110, 0.014);
+    c.cone(thumb[1], thumb[2], 0.0128, 0.0108, 0.004);
+    c.egg(thumb[2], Vec3::splat(0.0122), 0.003);
+    c.color = leather;
+    c.cone(thumb[2].lerp(thumb[3], 0.22), thumb[3], 0.0113, 0.0092, 0.0008);
+    c.color = hard;
+    for (a, b, t, r) in [(2, 3, 0.18, 0.0118), (1, 2, 0.12, 0.0137)] {
+        c.cone(thumb[a].lerp(thumb[b], t), thumb[a].lerp(thumb[b], t + 0.04), r, r, 0.0005);
+    }
+    // A pad on the back of the thumb.
+    let out = on(-0.0030, 0.0070, 0.0);
+    c.cone(thumb[1].lerp(thumb[2], 0.32) + out, thumb[1].lerp(thumb[2], 0.74) + out, 0.0078, 0.0070, 0.0010);
+    // The glove's own cuff, and the strap that closes it.
+    let back = (wrist - fingers[1].0[0]).normalize();
+    c.color = knit;
+    c.cone(wrist - back * 0.012, wrist + back * 0.014, 0.0265, 0.0285, 0.010);
+    c.color = hard;
+    c.cone(wrist - back * 0.006, wrist + back * 0.008, 0.0302, 0.0306, 0.0008);
+    Model::one(Finish::Skin, c.shape(fine))
+}
+
+pub fn cradle_wrist() -> Vec3 {
+    Vec3::new(CRADLE.y, CRADLE.z, -CRADLE.x)
+}
+
+/// How far a gun's grip leans back, rad.
+pub fn lean(slot: usize) -> f32 {
+    build(slot).grip.rotation.to_euler(EulerRot::XYZ).0
+}
+
+/// The wrist of [`cradle`]: right, up, forward.
+const CRADLE: Vec3 = Vec3::new(-0.052, -0.062, -0.055);
+
 /// A sleeve along +y, from the wrist to beyond the elbow.
 pub fn sleeve() -> Model {
     let cloth = srgb(0.36, 0.38, 0.28);
-    let mut c = Clay { color: cloth, folds: (0.0042, 0.038), ..default() };
-    c.cone(Vec3::Y * 0.030, Vec3::Y * 0.16, 0.034, 0.045, 0.0);
-    c.cone(Vec3::Y * 0.16, Vec3::Y * 0.42, 0.045, 0.054, 0.02);
+    let mut c = Clay { color: cloth, folds: (0.0040, 0.036), ..default() };
+    c.cone(Vec3::Y * 0.030, Vec3::Y * 0.17, 0.0325, 0.0425, 0.0);
+    c.cone(Vec3::Y * 0.17, Vec3::Y * 0.42, 0.0425, 0.052, 0.02);
     // The cuff, with its tab.
     c.color = cloth * 0.7;
-    c.cone(Vec3::Y * 0.006, Vec3::Y * 0.022, 0.0355, 0.0365, 0.003);
-    c.cut(Vec3::Y * -0.10, Vec3::splat(0.098), 0.0, 0.001);
-    Model::one(Finish::Cloth, c.shape(0.0045))
+    c.cone(Vec3::Y * 0.010, Vec3::Y * 0.026, 0.0335, 0.0345, 0.003);
+    c.cut(Vec3::Y * -0.10, Vec3::splat(0.103), 0.0, 0.001);
+    Model::one(Finish::Cloth, c.shape(0.0052))
+}
+
+/// Whether a gun's fore-end lies in [`cradle`].
+pub fn cradled(slot: usize) -> bool {
+    [CARBINE, SHOTGUN, RIFLE].contains(&slot)
+}
+
+/// The left hand round a magazine that is in the gun: long ones it takes
+/// from the left, fingers round the front.
+pub fn grasp(slot: usize) -> Transform {
+    let gun = build(slot);
+    if cradled(slot) {
+        Transform::from_translation(gun.well + Vec3::X * 0.020).with_rotation(Quat::from_rotation_y(-0.25) * Quat::from_rotation_x(0.15))
+    } else {
+        Transform::from_translation(gun.well).with_rotation(gun.grip.rotation * Quat::from_rotation_y(-0.9))
+    }
+}
+
+/// The arm that ends in this hand: from its wrist to the elbow. `low`: from
+/// 0 to 1, how far the left elbow drops to get at a magazine.
+pub fn arm(hand: Transform, right: bool, slot: usize, low: f32) -> Transform {
+    let (wrist, elbow) = if right {
+        (wrist(true, GRIP), Vec3::new(0.24, -0.40, 0.10))
+    } else if cradled(slot) {
+        (cradle_wrist(), Vec3::new(-0.24, -0.42, 0.02).lerp(Vec3::new(-0.16, -0.62, -0.20), low))
+    } else {
+        (wrist(false, FORE), Vec3::new(-0.24, -0.42, 0.02))
+    };
+    between(hand.transform_point(wrist), elbow)
 }
 
 #[cfg(test)]

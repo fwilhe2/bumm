@@ -96,9 +96,14 @@ impl Shape {
 
     /// A plate sawn out along `outline` and `width` thick across x, its
     /// edges bevelled. The outline is a side view from the right: its x is
-    /// forward (−z), its y up, counterclockwise.
+    /// forward (−z), its y up, either way round.
     pub fn plate(&mut self, at: Transform, outline: &[Vec2], width: f32, bevel: f32, color: Vec3) {
         let n = outline.len();
+        // Clockwise it would be inside out.
+        let mut outline = outline.to_vec();
+        if (0..n).map(|i| outline[i].perp_dot(outline[(i + 1) % n])).sum::<f32>() < 0.0 {
+            outline.reverse();
+        }
         let half = width / 2.0;
         let bevel = bevel.min(half * 0.95);
         let out = |i: usize| {
@@ -381,5 +386,10 @@ mod tests {
         plate.plate(Transform::default(), &l, 0.5, 0.0, Vec3::ONE);
         assert!((volume(&plate) - 1.5).abs() < 1e-3, "{}", volume(&plate));
         faces_agree(&plate);
+        // The other way round it is the same.
+        let mut back = Shape::default();
+        back.plate(Transform::default(), &l.into_iter().rev().collect::<Vec<_>>(), 0.5, 0.0, Vec3::ONE);
+        assert!((volume(&back) - 1.5).abs() < 1e-3, "{}", volume(&back));
+        faces_agree(&back);
     }
 }

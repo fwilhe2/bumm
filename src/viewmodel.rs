@@ -9,7 +9,7 @@
 use bevy::prelude::*;
 
 use crate::{
-    armoury::{self, Bone, FORE, GRIP},
+    armoury::{self, Bone, CELL, FORE, GRIP},
     controls::Intent,
     effects::Eject,
     guns::{Arsenal, CARBINE, DRAW, Doing, Fired, LIFTER, PISTOL, RIFLE, SHOTGUN, SLOTS, STOW},
@@ -37,7 +37,11 @@ struct Part(usize, Bone, Vec3);
 #[derive(Component, Clone, Copy, PartialEq)]
 enum Limb {
     RightHand,
+    /// The same, round a stock's neck that hardly slopes.
+    Neck,
     LeftHand,
+    /// The same, under a long gun.
+    Cradle,
     RightArm,
     LeftArm,
 }
@@ -66,8 +70,10 @@ fn equip(mut commands: Commands, eyes: Single<Entity, With<Eyes>>) {
         }
     }
     for (limb, model) in [
-        (Limb::RightHand, armoury::glove(true, GRIP, true, 0.0024)),
-        (Limb::LeftHand, armoury::glove(false, FORE, false, 0.0024)),
+        (Limb::RightHand, armoury::glove(true, GRIP, Some(armoury::lean(CARBINE)), CELL)),
+        (Limb::Neck, armoury::glove(true, GRIP, Some(armoury::lean(SHOTGUN)), CELL)),
+        (Limb::LeftHand, armoury::glove(false, FORE, None, CELL)),
+        (Limb::Cradle, armoury::cradle(CELL)),
         (Limb::RightArm, armoury::sleeve()),
         (Limb::LeftArm, armoury::sleeve()),
     ] {
@@ -238,6 +244,7 @@ fn carry(
     let mut magazine = Some(Vec3::ZERO);
     let mut action = Vec3::ZERO;
     let mut lift_bolt = 0.0;
+    let mut low = 0.0;
 
     if let Doing::Reload(t, total) = arsenal.doing {
         let p = t / total;
@@ -262,9 +269,11 @@ fn carry(
             let back = ease(p, 0.36, 0.58);
             let home = ease(p, 0.66, 0.80);
             let drop = if p < 0.35 { out } else { 1.0 - back };
-            let hand = gun.fore.translation.lerp(gun.well, reach) + (pocket - gun.well) * drop;
+            let grasp = armoury::grasp(slot);
+            low = reach * (1.0 - home);
+            let hand = gun.fore.translation.lerp(grasp.translation, reach) + (pocket - gun.well) * drop;
             left.translation = hand.lerp(gun.fore.translation, home);
-            left.rotation = gun.fore.rotation.slerp(gun.grip.rotation * Quat::from_rotation_y(-0.9), (reach * (1.0 - home)).clamp(0.0, 1.0));
+            left.rotation = gun.fore.rotation.slerp(grasp.rotation, low);
             magazine = Some((pocket - gun.well) * drop + Vec3::Y * 0.004 * bump(p, 0.57, 0.60, 0.60, 0.64));
             // A slap when it clicks in.
             place.translation.y += 0.012 * bump(p, 0.57, 0.60, 0.60, 0.68);
@@ -361,17 +370,20 @@ fn carry(
     // Hands on the gun, arms from them to where the elbows are.
     let right = place * right;
     let left = place * left;
-    let arm = |hand: Transform, is_right: bool, radius: f32, elbow: Vec3| {
-        let wrist = hand.transform_point(armoury::wrist(is_right, radius));
-        crate::shapes::between(wrist, elbow)
-    };
     for (limb, mut transform, mut visibility) in &mut limbs {
-        visibility.set_if_neq(if scoped || away > 0.995 { Visibility::Hidden } else { Visibility::Inherited });
+        let other = match limb {
+            Limb::RightHand => slot == SHOTGUN,
+            Limb::Neck => slot != SHOTGUN,
+            Limb::LeftHand => armoury::cradled(slot),
+            Limb::Cradle => !armoury::cradled(slot),
+            _ => false,
+        };
+        visibility.set_if_neq(if scoped || other || away > 0.995 { Visibility::Hidden } else { Visibility::Inherited });
         *transform = match limb {
-            Limb::RightHand => right,
-            Limb::LeftHand => left,
-            Limb::RightArm => arm(right, true, GRIP, Vec3::new(0.24, -0.40, 0.10)),
-            Limb::LeftArm => arm(left, false, FORE, Vec3::new(-0.24, -0.42, 0.02)),
+            Limb::RightHand | Limb::Neck => right,
+            Limb::LeftHand | Limb::Cradle => left,
+            Limb::RightArm => armoury::arm(right, true, slot, 0.0),
+            Limb::LeftArm => armoury::arm(left, false, slot, low),
         };
     }
 

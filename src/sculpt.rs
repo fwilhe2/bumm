@@ -101,9 +101,10 @@ impl Clay {
             } else {
                 let h = (lump.melt - (d - s).abs()).max(0.0) / lump.melt;
                 d = d.min(s) - h * h * lump.melt * 0.25;
-                if s < nearest {
-                    (nearest, color) = (s, lump.color);
-                }
+                // Where two colours meet, the edge is a little soft: hard, it
+                // would show the cells.
+                color = color.lerp(lump.color, ((nearest - s) / 0.0024 + 0.5).clamp(0.0, 1.0));
+                nearest = nearest.min(s);
             }
         }
         let (deep, apart) = self.folds;

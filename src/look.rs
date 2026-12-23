@@ -241,7 +241,7 @@ fn finish(mut cache: ResMut<Cache>, mut images: ResMut<Assets<Image>>, mut mater
         let cloth = scope.spawn(move || {
             let weave = move |x: usize, y: usize| {
                 let t = std::f32::consts::TAU * 85.0;
-                (f(x) * t).sin() * (f(y) * t).sin() * 0.12 + 0.88 * fbm(f(x) * 6.0, f(y) * 6.0, 6, 4, 13)
+                (f(x) * t).sin() * (f(y) * t).sin() * 0.035 + 0.88 * fbm(f(x) * 6.0, f(y) * 6.0, 6, 4, 13)
             };
             let image = tiling(N, true, |x, y| {
                 // A few blotches: work clothes, or camouflage.

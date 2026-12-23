@@ -81,7 +81,7 @@ fn make(part: Part, rough: f32) -> Model {
             if part == Part::Living {
                 arms(&mut c, &dye, &mut model, rough);
             }
-            *model.of(Finish::Cloth) = c.shape(CELL * rough);
+            model.of(Finish::Cloth).append(&c.shape(CELL * rough), Transform::IDENTITY);
             // The radio's aerial, too thin for clay.
             model.of(Finish::Rubber).bar(Vec3::new(-0.150, 0.17, 0.12), Vec3::new(-0.165, 0.50, 0.15), 0.005, 0.003, 6, dye.black);
         }
@@ -207,14 +207,16 @@ fn arms(c: &mut Clay, dye: &Dyes, model: &mut Model, rough: f32) {
     // The left hand holds the gun close, before the magazine.
     let mut fore = gun.fore;
     fore.translation.z = -0.215;
-    for (right, hand, radius, shoulder, toward) in [
-        (true, gun.grip, armoury::GRIP, Vec3::new(0.200, 0.190, 0.010), Vec3::new(0.75, -1.0, 0.25)),
-        (false, fore, armoury::FORE, Vec3::new(-0.200, 0.190, 0.000), Vec3::new(-0.55, -1.0, -0.1)),
+    for (right, hand, wrist, shoulder, toward) in [
+        (true, gun.grip, armoury::wrist(true, armoury::GRIP), Vec3::new(0.200, 0.190, 0.010), Vec3::new(0.75, -1.0, 0.25)),
+        (false, fore, armoury::cradle_wrist(), Vec3::new(-0.200, 0.190, 0.000), Vec3::new(-0.55, -1.0, -0.1)),
     ] {
         let hand = place * hand;
-        let wrist = hand.transform_point(armoury::wrist(right, radius));
+        let wrist = hand.transform_point(wrist);
         limb(c, dye, shoulder, elbow(shoulder, wrist, 0.30, 0.28, toward), wrist);
-        for (finish, shape) in armoury::glove(right, radius, right, 0.006 * rough).0 {
+        let fine = 0.008 * rough;
+        let glove = if right { armoury::glove(true, armoury::GRIP, Some(armoury::lean(CARBINE)), fine) } else { armoury::cradle(fine) };
+        for (finish, shape) in glove.0 {
             model.of(finish).append(&shape, hand);
         }
     }
