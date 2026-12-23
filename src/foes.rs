@@ -228,6 +228,7 @@ fn see(time: Res<Time>, tuning: Res<Tuning>, space: SpatialQuery, solids: Query<
             if foe.notice >= 1.0 {
                 if before < 1.0 {
                     foe.error = spec.error;
+                    foe.cool = foe.cool.max(spec.hold);
                     alarm = Some((transform.translation, eye));
                     plays.write(Play::at(Sound::Radio, from).gain(0.8));
                 }
@@ -236,7 +237,7 @@ fn see(time: Res<Time>, tuning: Res<Tuning>, space: SpatialQuery, solids: Query<
         } else {
             foe.notice = (foe.notice - dt * 0.5).max(0.0);
             for noise in &heard {
-                if noise.at.distance(from) < noise.reach && foe.last.is_none_or(|(_, age)| age > 1.0) {
+                if noise.at.distance(from) < noise.reach * spec.hearing && foe.last.is_none_or(|(_, age)| age > 1.0) {
                     foe.last = Some((noise.at, 1.0));
                     foe.think = foe.think.min(0.3);
                 }
@@ -288,6 +289,7 @@ fn act(
                     foe.post + Vec3::new(off.x, 0.0, off.y)
                 }
             };
+            foe.goal = foe.post + (foe.goal - foe.post).with_y(0.0).clamp_length_max(spec.leash);
             foe.think = if fights { 1.0 + 1.6 * foe.dice.unit() } else { 3.0 + 5.0 * foe.dice.unit() };
             walker.crouch = fights && foe.dice.unit() < spec.care * 0.6;
         }
@@ -334,7 +336,7 @@ fn act(
             continue;
         }
         let Some((seen, _)) = foe.last else { continue };
-        foe.error += (0.7 - foe.error) * (1.0 - (-spec.settle * dt).exp());
+        foe.error += (spec.best - foe.error) * (1.0 - (-spec.settle * dt).exp());
         if foe.cool > 0.0 {
             continue;
         }
@@ -346,7 +348,7 @@ fn act(
             continue;
         }
         if foe.burst == 0 {
-            foe.burst = 3 + (foe.dice.unit() * 4.0) as u32;
+            foe.burst = 1 + (foe.dice.unit() * spec.burst.max(1) as f32) as u32;
             foe.wander = foe.dice.disc();
         }
         let muzzle = here + transform.rotation * Vec3::new(0.11, walker.height / 2.0 - 0.34, -0.75);
@@ -359,7 +361,7 @@ fn act(
         plays.write(Play::at(Sound::Shot(CARBINE), muzzle).gain(1.4));
         foe.rounds -= 1;
         foe.burst -= 1;
-        foe.cool = if foe.burst == 0 { 0.5 + 0.9 * foe.dice.unit() } else { gun.interval() * 1.3 };
+        foe.cool = if foe.burst == 0 { spec.pause * (0.6 + 0.8 * foe.dice.unit()) } else { gun.interval() * 1.3 };
     }
 }
 
@@ -373,7 +375,7 @@ fn suffer(mut commands: Commands, time: Res<Time>, mut hurts: MessageReader<Hurt
         let zone = if hurt.how == How::Bullet { zones.get(hurt.part).map_or(1.0, |z| z.0) } else { 1.0 };
         foe.health -= hurt.amount * zone;
         foe.push += hurt.push / 80.0;
-        foe.error = (foe.error + 2.0).min(8.0);
+        foe.error = (foe.error + 2.0).min(12.0);
         if hurt.amount > 1.0
             && foe.last.is_none()
             && let Some(player) = players.iter().next()

@@ -105,6 +105,17 @@ pub struct FoeSpec {
     /// 1/s.
     pub error: f32,
     pub settle: f32,
+    /// How badly they still aim in the end, degrees.
+    pub best: f32,
+    /// Seconds from being sure to the first shot, and between bursts.
+    pub hold: f32,
+    pub pause: f32,
+    /// Rounds in a burst, at most.
+    pub burst: u32,
+    /// How well they hear: 1 is as far as a noise carries.
+    pub hearing: f32,
+    /// How far from their post they go, m.
+    pub leash: f32,
     /// m/s, walking and in a hurry.
     pub pace: f32,
     pub run: f32,
@@ -116,7 +127,7 @@ pub struct FoeSpec {
 
 impl Default for FoeSpec {
     fn default() -> Self {
-        Self { blind: false, health: 100.0, sight: 65.0, reaction: 0.55, error: 5.0, settle: 0.9, pace: 1.5, run: 4.4, care: 0.7, relief: 25.0 }
+        Self { blind: false, health: 100.0, sight: 40.0, reaction: 1.2, error: 7.0, settle: 0.35, best: 1.8, hold: 1.0, pause: 2.0, burst: 3, hearing: 0.4, leash: 12.0, pace: 1.5, run: 3.2, care: 0.7, relief: 25.0 }
     }
 }
 
@@ -275,6 +286,12 @@ fn show(mut contexts: bevy_egui::EguiContexts, mut panel: ResMut<Panel>, mut tun
                 slider(ui, &mut f.reaction, 0.0..=3.0, "reaction (s)");
                 slider(ui, &mut f.error, 0.0..=15.0, "aim off by (°)");
                 slider(ui, &mut f.settle, 0.1..=5.0, "aim settles (1/s)");
+                slider(ui, &mut f.best, 0.0..=8.0, "aim off by, at best (°)");
+                slider(ui, &mut f.hold, 0.0..=5.0, "first shot after (s)");
+                slider(ui, &mut f.pause, 0.1..=8.0, "between bursts (s)");
+                ui.add(egui::Slider::new(&mut f.burst, 1..=15).text("rounds in a burst"));
+                slider(ui, &mut f.hearing, 0.0..=1.5, "hearing");
+                slider(ui, &mut f.leash, 2.0..=100.0, "leaves the post by (m)");
                 slider(ui, &mut f.pace, 0.5..=4.0, "walk (m/s)");
                 slider(ui, &mut f.run, 1.0..=8.0, "run (m/s)");
                 slider(ui, &mut f.care, 0.0..=1.0, "likes cover");

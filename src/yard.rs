@@ -132,7 +132,8 @@ fn build(mut commands: Commands) {
         wall(-3.95, top / 2.0, 3.0 - 0.36 * i as f32, 1.5, top, 0.36);
     }
 
-    for (x, z) in [(-4.0, -14.0), (8.0, -24.0), (-16.0, -24.0), (-2.0, -34.0), (14.0, -33.0)] {
+    // The guards, all at the far end: the start is out of their sight.
+    for (x, z) in [(-2.0, -34.0), (12.0, -46.0), (-16.0, -40.0), (-10.0, -52.0), (22.0, -52.0)] {
         c.spawn((Post { guard: None, vacant: 0.0 }, at(x, 0.0, z)));
     }
 }

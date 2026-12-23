@@ -117,6 +117,18 @@ mod tests {
     }
 
     #[test]
+    fn nobody_bothers_a_player_who_stays_at_the_start() {
+        let mut app = yard();
+        for _ in 0..60 {
+            run(&mut app, 0.5);
+            let world = app.world_mut();
+            assert!(world.query::<&foes::Foe>().iter(world).all(|f| f.notice == 0.0));
+        }
+        let world = app.world_mut();
+        assert_eq!(world.query::<&player::Player>().single(world).unwrap().health, 100.0);
+    }
+
+    #[test]
     fn a_shot_foe_falls_and_stays_whole() {
         let mut app = yard();
         run(&mut app, 0.5);
