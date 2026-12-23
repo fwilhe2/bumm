@@ -53,6 +53,11 @@ pub fn fixed(commands: &mut Commands, at: Transform, size: Vec3, bevel: f32, fin
     } else {
         shape.cuboid(Transform::IDENTITY, size, color);
     }
+    built(commands, at, size, finish, shape, surface)
+}
+
+/// The same, with a look of its own.
+pub fn built(commands: &mut Commands, at: Transform, size: Vec3, finish: Finish, shape: Shape, surface: Surface) -> Entity {
     commands.spawn((RigidBody::Static, Collider::cuboid(size.x, size.y, size.z), at, Drawn::new(Model::one(finish, shape)), Visibility::default(), Layer::fixed(), Solid::of(surface), Friction::new(0.8), Scenery)).id()
 }
 

@@ -34,6 +34,7 @@ const HELP: &str = "                 mouse + keys      keys alone         Xbox p
  aim             right button      Q (stays)          LT
  run             left Shift        left Shift         L3
  jump / crouch   Space / Ctrl, C   Space / C          A / B, R3
+   up on things: jump at them; to slide: crouch while running
  reload          R                 R                  X
  grenade         G                 G                  LB
  take, press     E                 E                  RB

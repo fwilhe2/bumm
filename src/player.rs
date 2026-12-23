@@ -8,6 +8,7 @@ use crate::{
     foes::Foe,
     guns::Arsenal,
     harm::{Blast, Harming, How, Hurt, Layer, Noise, Solid, Surface},
+    mission::Place,
     sound::{Play, Sound},
     tools,
     tuning::Tuning,
@@ -56,9 +57,17 @@ pub struct Player {
     pub dead: Option<f32>,
     /// The eye over the feet, following steps gently.
     eye: f32,
-    /// How far the last landing has pushed the head down, m.
-    dip: f32,
-    /// Strides since the last footstep, m.
+    /// How far the last landing has pushed the head down, m, and how fast
+    /// it goes on doing so.
+    pub dip: Vec2,
+    /// Of the head's own movement, for the eye alone: how much it bobs, how
+    /// far it leans into a turn or a slide, rad, how hurried it is.
+    bob: f32,
+    lean: f32,
+    rush: f32,
+    /// Whether one wanted to be down already.
+    low: bool,
+    /// The last footstep heard.
     steps: f32,
     /// Where the last hit came from, and how fresh it is, 1 to 0.
     pub hit_from: (Vec3, f32),
@@ -66,7 +75,7 @@ pub struct Player {
 
 impl Default for Player {
     fn default() -> Self {
-        Self { yaw: 0.0, pitch: 0.0, kick: Vec2::ZERO, climb: Vec2::ZERO, health: 100.0, armour: 0.0, mends: 100.0, calm: 0.0, dead: None, eye: 1.68, dip: 0.0, steps: 0.0, hit_from: (Vec3::ZERO, 0.0) }
+        Self { yaw: 0.0, pitch: 0.0, kick: Vec2::ZERO, climb: Vec2::ZERO, health: 100.0, armour: 0.0, mends: 100.0, calm: 0.0, dead: None, eye: 1.68, dip: Vec2::ZERO, bob: 0.0, lean: 0.0, rush: 0.0, low: false, steps: 0.0, hit_from: (Vec3::ZERO, 0.0) }
     }
 }
 
@@ -145,9 +154,11 @@ pub fn spawn(commands: &mut Commands, at: Transform) -> Entity {
         .id()
 }
 
-fn steer(tuning: Res<Tuning>, mut players: Query<(&Player, &Intent, &Arsenal, &mut Walker)>) {
+fn steer(tuning: Res<Tuning>, place: Option<Res<Place>>, mut players: Query<(&mut Player, &Intent, &Arsenal, &mut Walker)>) {
     let spec = &tuning.walk;
-    for (player, intent, arsenal, mut walker) in &mut players {
+    // In a level nobody gets out over the walls.
+    let highest = if place.is_some_and(|p| p.0 > 0) { 2.6 } else { f32::MAX };
+    for (mut player, intent, arsenal, mut walker) in &mut players {
         if player.dead.is_some() {
             walker.wish = Vec3::ZERO;
             walker.crouch = true;
@@ -163,10 +174,15 @@ fn steer(tuning: Res<Tuning>, mut players: Query<(&Player, &Intent, &Arsenal, &m
         } else {
             spec.pace
         };
-        let pace = pace * (1.0 - 0.45 * arsenal.aimed);
+        // Slower backward, and aiming.
+        let pace = pace * (1.0 - 0.45 * arsenal.aimed) * (1.0 - 0.2 * (-intent.go.y).max(0.0));
         walker.wish = flat * Vec3::new(intent.go.x, 0.0, -intent.go.y) * pace;
         walker.jump |= intent.jump;
         walker.crouch = intent.crouch;
+        walker.reach = (spec.climb, highest);
+        // Down out of a run is a slide.
+        walker.slide = intent.crouch && !player.low && walker.grounded && walker.velocity.with_y(0.0).length() > spec.pace * 1.2;
+        player.low = intent.crouch;
     }
 }
 
@@ -176,13 +192,12 @@ fn footsteps(mut players: Query<(&mut Player, &Walker, &Transform)>, solids: Que
         let speed = walker.velocity.with_y(0.0).length();
         let under = walker.ground.and_then(|(e, _)| solids.get(e).ok()).map_or(Surface::Concrete, |s| s.surface);
         if walker.landed > 2.0 {
-            player.dip = (walker.landed * 0.028).min(0.32);
+            player.dip.y += (walker.landed * 0.36).min(3.4);
             plays.write(Play::at(Sound::Step(under), feet).gain((walker.landed / 7.0).min(1.4)));
-            player.steps = walker.strode;
+            player.steps = walker.paces.floor();
         }
-        let stride = if speed > 5.0 { 2.3 } else { 1.55 };
-        if walker.strode - player.steps > stride {
-            player.steps = walker.strode;
+        if walker.paces - player.steps >= 1.0 {
+            player.steps = walker.paces.floor();
             let quiet = walker.crouched() > 0.5;
             plays.write(Play::at(Sound::Step(under), feet).gain(if quiet { 0.12 } else { 0.18 + 0.05 * speed }));
             if !quiet {
@@ -328,6 +343,11 @@ fn rattle(time: Res<Time>, mut blasts: MessageReader<Blast>, mut hurts: MessageR
     }
 }
 
+fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// The camera on the player's shoulders.
 fn follow(time: Res<Time>, tuning: Res<Tuning>, mut players: Query<(&mut Player, &Walker, &Transform, &Arsenal), Without<Eyes>>, eyes: Single<(&mut Transform, &mut Projection, &Eyes)>, pose: Local<Pose>) {
     let (mut camera, mut projection, eyes) = eyes.into_inner();
@@ -338,12 +358,36 @@ fn follow(time: Res<Time>, tuning: Res<Tuning>, mut players: Query<(&mut Player,
     } else {
         // Steps lift the feet at once and the eye after them.
         let feet = walker.feet(transform.translation).y;
-        player.dip *= (-7.0 * dt).exp();
-        let to = feet + eye_height(walker) - player.dip;
+        // Knees that give, and push back up.
+        for _ in 0..4 {
+            let dt = dt.min(0.05) / 4.0;
+            player.dip.y += (-player.dip.x * 190.0 - player.dip.y * 19.0) * dt;
+            player.dip.x += player.dip.y * dt;
+        }
+        let to = feet + eye_height(walker);
         let before = player.eye;
         player.eye = if walker.grounded && (before - to).abs() < 0.6 { before + (to - before) * (1.0 - (-20.0 * dt).exp()) } else { to };
-        camera.translation = transform.translation.with_y(player.eye);
+        camera.translation = transform.translation.with_y(player.eye - player.dip.x.clamp(-0.05, 0.34));
         camera.rotation = player.aim();
+        // The head goes along with the steps, leans into the way gone, and
+        // the picture widens in a hurry. Only aside, up and round: never off
+        // what is aimed at.
+        let ease = |rate: f32| 1.0 - (-rate * dt).exp();
+        let flat = walker.velocity.with_y(0.0);
+        let speed = flat.length();
+        let steps = if walker.grounded && walker.sliding.is_none() { (speed / tuning.walk.pace.max(0.5)).min(1.7) } else { 0.0 };
+        player.bob += (steps * (1.0 - 0.8 * arsenal.aimed) * tuning.controls.bob - player.bob) * ease(8.0);
+        let phase = walker.paces * std::f32::consts::PI;
+        let sway = Vec2::new(phase.sin() * 0.011, -phase.cos().powi(2) * 0.024 + 0.010) * player.bob;
+        let aside = (player.aim().inverse() * flat).x;
+        let climbs = walker.climb.map_or(0.0, |c| (c.done * std::f32::consts::PI).sin());
+        let lean = -aside * 0.0042 + if walker.sliding.is_some() { 0.055 } else { 0.0 } - 0.05 * climbs;
+        player.lean += (lean * tuning.controls.bob - player.lean) * ease(9.0);
+        let rush = if walker.sliding.is_some() { 1.25 } else { smooth(tuning.walk.pace * 1.1, tuning.walk.run, speed) } * (1.0 - arsenal.aimed);
+        player.rush += (rush - player.rush) * ease(7.0);
+        let sway = camera.rotation * Vec3::X * sway.x + Vec3::Y * sway.y;
+        camera.translation += sway;
+        camera.rotation *= Quat::from_rotation_z(player.lean - phase.sin() * 0.0042 * player.bob);
         if let Some(dead) = player.dead {
             let t = (dead * 1.8).min(1.0);
             let t = t * t * (3.0 - 2.0 * t);
@@ -360,7 +404,7 @@ fn follow(time: Res<Time>, tuning: Res<Tuning>, mut players: Query<(&mut Player,
         camera.translation += Vec3::new(wave(27.0, 4.0), wave(31.0, 5.0), 0.0) * 0.03 * amount;
     }
     if let Projection::Perspective(p) = &mut *projection {
-        let wide = tuning.controls.fov.to_radians();
+        let wide = (tuning.controls.fov * (1.0 + 0.09 * player.rush)).to_radians();
         // `zoom` is by the picture's size, not its angle.
         let fov = 2.0 * ((wide / 2.0).tan() * arsenal.zoom(&tuning)).atan();
         if (p.fov - fov).abs() > 1e-5 {

@@ -87,6 +87,29 @@ pub fn whole(slot: usize) -> Arc<Model> {
     ALL[slot].clone()
 }
 
+/// The gun without its magazine, and that, from its own pivot: for those
+/// whose magazines one sees changed.
+pub fn parted(slot: usize) -> [Arc<Model>; 2] {
+    static ALL: LazyLock<Vec<[Arc<Model>; 2]>> = LazyLock::new(|| {
+        (0..SLOTS)
+            .map(|slot| {
+                let (mut model, mut magazine) = (Model::default(), Arc::default());
+                for (bone, pivot, part) in &build(slot).bones {
+                    if *bone == Bone::Magazine {
+                        magazine = part.clone();
+                        continue;
+                    }
+                    for (finish, shape) in &part.0 {
+                        model.of(*finish).append(shape, Transform::from_translation(*pivot));
+                    }
+                }
+                [Arc::new(model), magazine]
+            })
+            .collect()
+    });
+    ALL[slot].clone()
+}
+
 /// Forward and up on the gun to a place in space.
 fn at(f: f32, y: f32) -> Vec3 {
     Vec3::new(0.0, y, -f)

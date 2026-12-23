@@ -19,16 +19,23 @@ use crate::{
 #[derive(Component, Clone, Copy, PartialEq)]
 enum Piece {
     Health,
+    /// How many are in the gun, and what else there is.
+    Loaded,
     Rounds,
     Hint,
     Shelf,
     Note,
 }
 
+/// What is left of health, and of armour: a bar.
+#[derive(Component)]
+struct Bar(bool);
+
 /// The crosshair's four strokes, by which way they lie.
 #[derive(Component)]
 struct Stroke(Vec2);
 
+/// Four strokes that say one has hit.
 #[derive(Component)]
 struct Mark;
 
@@ -67,28 +74,38 @@ fn build(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
             let (w, h) = if way.x != 0.0 { (9.0, 2.0) } else { (2.0, 9.0) };
             c.spawn((Stroke(way), Node { position_type: PositionType::Absolute, width: px(w), height: px(h), ..default() }, BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.85))));
         }
-        c.spawn((Mark, Text::new("x"), font(26.0), TextColor(Color::NONE), Node { position_type: PositionType::Absolute, ..default() }));
+        for (x, y) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+            let place = UiTransform { translation: Val2::px(x * 11.0, y * 11.0), rotation: Rot2::radians(std::f32::consts::FRAC_PI_4 * x * y), ..default() };
+            c.spawn((Mark, place, Node { position_type: PositionType::Absolute, width: px(11.0), height: px(2.0), ..default() }, BackgroundColor(Color::NONE)));
+        }
     });
-    let corner = |piece: Piece, node: Node, size: f32| (piece, Text::default(), font(size), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.9)), TextShadow::default(), Node { position_type: PositionType::Absolute, ..node });
-    commands.spawn(corner(Piece::Health, Node { left: px(24), bottom: px(20), ..default() }, 21.0));
-    commands.spawn(corner(Piece::Rounds, Node { right: px(24), bottom: px(20), ..default() }, 21.0));
-    commands.spawn(corner(Piece::Shelf, Node { left: px(24), top: px(18), ..default() }, 14.0));
+    let corner = |piece: Piece, node: Node, size: f32| (piece, Text::default(), font(size), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.9)), TextShadow { offset: Vec2::splat(1.5), color: Color::srgba(0.0, 0.0, 0.0, 0.7) }, Node { position_type: PositionType::Absolute, ..node });
+    commands.spawn(corner(Piece::Health, Node { left: px(24), bottom: px(36), ..default() }, 30.0));
+    for (armour, bottom, high) in [(false, 26.0, 5.0), (true, 19.0, 3.0)] {
+        let color = if armour { Color::srgba(0.45, 0.68, 0.95, 0.9) } else { Color::srgba(1.0, 1.0, 1.0, 0.9) };
+        let back = if armour { Color::NONE } else { Color::srgba(0.0, 0.0, 0.0, 0.40) };
+        commands
+            .spawn((Node { position_type: PositionType::Absolute, left: px(24), bottom: px(bottom), width: px(170), height: px(high), ..default() }, BackgroundColor(back)))
+            .with_child((Bar(armour), Node { width: percent(100), height: percent(100), ..default() }, BackgroundColor(color)));
+    }
+    commands.spawn(corner(Piece::Loaded, Node { right: px(24), bottom: px(36), ..default() }, 30.0));
+    commands.spawn(corner(Piece::Rounds, Node { right: px(24), bottom: px(18), ..default() }, 13.0));
+    commands.spawn(corner(Piece::Shelf, Node { left: px(24), top: px(18), ..default() }, 15.0));
     commands.spawn(full()).with_child(corner(Piece::Hint, Node { top: percent(62), ..default() }, 17.0));
     commands.spawn(full()).with_child(corner(Piece::Note, Node { top: percent(24), ..default() }, 20.0));
-    commands.spawn((Pointer, Text::default(), font(15.0), TextColor(Color::srgba(1.0, 0.85, 0.35, 0.9)), TextShadow::default(), Visibility::Hidden, Node { position_type: PositionType::Absolute, ..default() }));
+    commands.spawn((Pointer, Text::default(), font(15.0), TextColor(Color::srgba(1.0, 0.85, 0.35, 0.9)), TextShadow { offset: Vec2::splat(1.5), color: Color::srgba(0.0, 0.0, 0.0, 0.7) }, Visibility::Hidden, Node { position_type: PositionType::Absolute, ..default() }));
 }
 
 fn write(player: Single<(&Player, &Arsenal, &Lifter)>, device: Res<Device>, tuning: Res<Tuning>, chosen: Res<Chosen>, place: Res<Place>, mission: Res<Mission>, time: Res<Time<Virtual>>, kinds: Query<&Kind>, mut texts: Query<(&Piece, &mut Text)>) {
     let (player, arsenal, lifter) = *player;
     for (piece, mut text) in &mut texts {
         let new = match piece {
-            Piece::Health if player.armour >= 1.0 => format!("{:.0}  armour {:.0}", player.health.max(0.0).ceil(), player.armour),
             Piece::Health => format!("{:.0}", player.health.max(0.0).ceil()),
+            Piece::Loaded => arsenal.spec(&tuning).map_or(String::new(), |gun| format!("{} / {}", arsenal.loaded[arsenal.held], arsenal.reserve[arsenal.held].unwrap_or(gun.magazine))),
             Piece::Rounds => match arsenal.spec(&tuning) {
                 Some(gun) => {
-                    let beside = arsenal.reserve[arsenal.held].map_or(gun.magazine, |r| r);
-                    let grenades = arsenal.grenades.map_or(String::new(), |g| format!("\ngrenades  {g}"));
-                    format!("{}  {} / {beside}{grenades}", gun.name, arsenal.loaded[arsenal.held])
+                    let grenades = arsenal.grenades.filter(|g| *g > 0).map_or(String::new(), |g| format!("   grenades {g}"));
+                    format!("{}{grenades}", gun.name)
                 }
                 None => "Lifter".into(),
             },
@@ -137,7 +154,7 @@ fn cross(
     foes: Query<(), With<Foe>>,
     mut hurts: MessageReader<Hurt>,
     mut strokes: Query<(&Stroke, &mut UiTransform, &mut BackgroundColor)>,
-    mut mark: Single<&mut TextColor, With<Mark>>,
+    mut marks: Query<&mut BackgroundColor, (With<Mark>, Without<Stroke>)>,
     mut fresh: Local<f32>,
 ) {
     let (me, player, arsenal, lifter) = *player;
@@ -145,7 +162,9 @@ fn cross(
         *fresh = 1.0;
     }
     *fresh = (*fresh - time.delta_secs() * 4.0).max(0.0);
-    mark.0 = Color::srgba(1.0, 0.25, 0.15, *fresh);
+    for mut mark in &mut marks {
+        mark.0 = Color::srgba(1.0, 0.30, 0.18, *fresh);
+    }
     let fov = if let Projection::Perspective(p) = *camera { p.fov } else { 1.0 };
     let gap = arsenal.scatter.to_radians() / fov * window.height() + 8.0;
     // Sights at the eye need no crosshair.
@@ -157,13 +176,20 @@ fn cross(
     }
 }
 
-fn cover(tuning: Res<Tuning>, player: Single<(&Player, &Arsenal)>, mut red: Single<&mut BackgroundColor, With<Red>>, mut scope: Single<&mut Visibility, With<Scope>>) {
+fn cover(tuning: Res<Tuning>, player: Single<(&Player, &Arsenal)>, mut red: Single<&mut BackgroundColor, (With<Red>, Without<Bar>)>, mut bars: Query<(&Bar, &mut Node, &mut BackgroundColor), Without<Red>>, mut scope: Single<&mut Visibility, With<Scope>>) {
     let (player, arsenal) = *player;
     let hurt = player.hit_from.1 * 0.22 + (1.0 - player.health / 100.0).clamp(0.0, 1.0) * 0.10;
     red.0 = match player.dead {
         Some(t) => Color::srgba(0.05, 0.0, 0.0, (t / 2.5).min(1.0)),
         None => Color::srgba(0.5, 0.0, 0.0, hurt),
     };
+    for (bar, mut node, mut color) in &mut bars {
+        let left = if bar.0 { player.armour } else { player.health }.clamp(0.0, 100.0);
+        node.width = percent(left);
+        if !bar.0 {
+            color.0 = if left > 35.0 { Color::srgba(1.0, 1.0, 1.0, 0.9) } else { Color::srgba(0.95, 0.25, 0.15, 0.95) };
+        }
+    }
     let show = |b: bool| if b { Visibility::Inherited } else { Visibility::Hidden };
     scope.set_if_neq(show(arsenal.scoped(&tuning)));
 }

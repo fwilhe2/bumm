@@ -40,9 +40,11 @@ pub enum Finish {
     Glass,
     /// Lights itself.
     Glow,
+    /// The soft shadow right under something, on a card.
+    Shade,
 }
 
-const ALL: [Finish; 16] = [
+const ALL: [Finish; 17] = [
     Finish::Paint,
     Finish::Concrete,
     Finish::Brick,
@@ -59,6 +61,7 @@ const ALL: [Finish; 16] = [
     Finish::Glossy,
     Finish::Glass,
     Finish::Glow,
+    Finish::Shade,
 ];
 
 /// Shapes by finish.
@@ -132,7 +135,7 @@ fn draw(mut commands: Commands, drawn: Query<(Entity, &Drawn, Option<&Faraway>, 
         commands.entity(entity).insert_if_new(Visibility::default()).with_children(|children| {
             for (finish, mesh) in parts {
                 let mut part = children.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(cache.finishes[finish].clone())));
-                if no_shadow || matches!(finish, Finish::Glass | Finish::Glow) {
+                if no_shadow || matches!(finish, Finish::Glass | Finish::Glow | Finish::Shade) {
                     part.insert(NotShadowCaster);
                 }
                 if let Some(range) = &range {
@@ -149,9 +152,17 @@ fn draw(mut commands: Commands, drawn: Query<(Entity, &Drawn, Option<&Faraway>, 
     }
 }
 
+/// Nothing but a round spot that fades toward its rim.
+fn soft(power: f32) -> Image {
+    tiling(64, true, |x, y| {
+        let r = (Vec2::new(x as f32, y as f32) - 31.5).length() / 31.0;
+        [1.0, 1.0, 1.0, (1.0 - r).clamp(0.0, 1.0).powf(power)]
+    })
+}
+
 /// Bricks: how far into the mortar a point is, 0 to 1, and which brick.
 fn brick(x: usize, y: usize, size: usize) -> (f32, i32) {
-    let (rows, across) = (12, 4);
+    let (rows, across) = (24, 8);
     let row = y * rows / size;
     let v = (y * rows) as f32 / size as f32 - row as f32;
     let u = (x * across) as f32 / size as f32 + if row.is_multiple_of(2) { 0.0 } else { 0.5 };
@@ -182,12 +193,26 @@ fn finish(mut cache: ResMut<Cache>, mut images: ResMut<Assets<Image>>, mut mater
             (image, normals(N, 2.5, height))
         });
         let bricks = scope.spawn(move || {
-            let height = move |x: usize, y: usize| (1.0 - brick(x, y, N).0) * (0.8 + 0.25 * fbm(f(x) * 24.0, f(y) * 24.0, 24, 3, 3));
-            let image = tiling(N, true, |x, y| {
+            // Two metres of wall, or one sees it repeat.
+            const N: usize = 1024;
+            let f = |v: usize| v as f32 / N as f32;
+            // Chipped edges: the joints wander into the bricks here and there.
+            let joint = move |x: usize, y: usize| {
                 let (mortar, which) = brick(x, y, N);
-                let tone = 0.72 + 0.3 * hash(which, 5, 7) + 0.18 * (fbm(f(x) * 30.0, f(y) * 30.0, 30, 3, 8) - 0.5);
-                let clay = Vec3::new(1.0, 0.92 + 0.08 * hash(which, 6, 7), 0.9) * tone;
-                let c = clay.lerp(Vec3::new(0.95, 1.25, 1.4) * 0.74, mortar);
+                let chip = ((fbm(f(x) * 70.0, f(y) * 70.0, 70, 3, 11) - 0.70) * 5.0 + mortar * 0.6).clamp(0.0, 1.0);
+                (mortar.max(chip * 0.55), which)
+            };
+            let height = move |x: usize, y: usize| (1.0 - joint(x, y).0) * (0.75 + 0.35 * fbm(f(x) * 48.0, f(y) * 48.0, 48, 3, 3));
+            let image = tiling(N, true, |x, y| {
+                let (mortar, which) = joint(x, y);
+                // Every brick its own: most alike, some burnt dark, some pale.
+                let (a, b) = (hash(which, 5, 7), hash(which, 6, 7));
+                let burnt = if a > 0.93 { 0.74 } else if a < 0.06 { 1.14 } else { 1.0 };
+                let tone = (0.74 + 0.22 * b) * burnt + 0.24 * (fbm(f(x) * 60.0, f(y) * 60.0, 60, 3, 8) - 0.5);
+                let clay = Vec3::new(1.0, 0.86 + 0.18 * hash(which, 8, 7), 0.84 + 0.12 * b) * tone;
+                // White bloom of salt in patches.
+                let salt = ((fbm(f(x) * 5.0, f(y) * 5.0, 5, 4, 12) - 0.60) * 4.0).clamp(0.0, 0.35);
+                let c = clay.lerp(Vec3::new(0.95, 1.30, 1.45) * 0.62, mortar).lerp(Vec3::new(0.95, 1.15, 1.25), salt);
                 [c.x, c.y, c.z, 1.0]
             });
             (image, normals(N, 5.0, height))
@@ -202,7 +227,7 @@ fn finish(mut cache: ResMut<Cache>, mut images: ResMut<Assets<Image>>, mut mater
             };
             let image = tiling(N, true, |x, y| {
                 let g = grain(x, y);
-                let tone = 0.98 - 0.30 * g - 0.10 * fbm(f(x) * 4.0, f(y) * 4.0, 4, 3, 2);
+                let tone = 0.95 - 0.20 * g - 0.10 * fbm(f(x) * 4.0, f(y) * 4.0, 4, 3, 2);
                 [tone, tone * (1.0 - 0.05 * g), tone * (1.0 - 0.12 * g), 1.0]
             });
             (image, normals(N, 1.6, grain))
@@ -227,16 +252,21 @@ fn finish(mut cache: ResMut<Cache>, mut images: ResMut<Assets<Image>>, mut mater
             (image, normals(N, 3.0, ripple))
         });
         let paint = scope.spawn(move || {
-            // Mostly even; scratches and spots where it has come off.
-            let wear = move |x: usize, y: usize| ((fbm(f(x) * 9.0, f(y) * 9.0, 9, 5, 41) - 0.62) * 12.0).clamp(0.0, 1.0);
+            // Mostly even; where it is worn, small chips and fine scratches.
+            let wear = move |x: usize, y: usize| {
+                let worn = ((fbm(f(x) * 5.0, f(y) * 5.0, 5, 3, 41) - 0.48) * 3.5).clamp(0.0, 1.0);
+                let chips = ((fbm(f(x) * 46.0, f(y) * 46.0, 46, 3, 42) - 0.66) * 14.0).clamp(0.0, 1.0);
+                let lines = ((noise(f(x) * 14.0 + f(y) * 3.0, f(y) * 230.0, 0, 43) - 0.93) * 16.0).clamp(0.0, 1.0);
+                (chips * worn + lines * worn * 0.4).min(1.0)
+            };
             let image = tiling(N, true, |x, y| {
                 let w = wear(x, y);
-                let dirt = 0.80 + 0.26 * fbm(f(x) * 4.0, f(y) * 4.0, 4, 5, 44);
-                let bare = Vec3::new(0.42, 0.30, 0.22);
-                let c = Vec3::splat(dirt).lerp(bare, w * 0.8);
+                let dirt = 0.82 + 0.20 * fbm(f(x) * 4.0, f(y) * 4.0, 4, 5, 44) + 0.05 * (noise(f(x) * 170.0, f(y) * 170.0, 170, 45) - 0.5);
+                let bare = Vec3::new(0.50, 0.42, 0.36);
+                let c = Vec3::splat(dirt).lerp(bare, w * 0.65);
                 [c.x, c.y, c.z, 1.0]
             });
-            (image, normals(N, 2.0, move |x, y| -wear(x, y)))
+            (image, normals(N, 1.2, move |x, y| 0.4 * noise(f(x) * 60.0, f(y) * 60.0, 60, 46) - wear(x, y)))
         });
         let cloth = scope.spawn(move || {
             let weave = move |x: usize, y: usize| {
@@ -258,6 +288,7 @@ fn finish(mut cache: ResMut<Cache>, mut images: ResMut<Assets<Image>>, mut mater
             // Handled: brighter where fingers and holsters rub.
             tiling(N, true, |x, y| grey(0.84 + 0.22 * fbm(f(x) * 7.0, f(y) * 7.0, 7, 5, 61) + 0.05 * noise(f(x) * 4.0, f(y) * 200.0, 0, 62)))
         });
+        textures.insert(Finish::Shade, (Some(soft(1.6)), None));
         for (finish, job) in [
             (Finish::Concrete, concrete),
             (Finish::Brick, bricks),
@@ -279,7 +310,7 @@ fn finish(mut cache: ResMut<Cache>, mut images: ResMut<Assets<Image>>, mut mater
         let (tile, rough, metal, reflect) = match finish {
             Finish::Paint => (1.3, 0.48, 0.0, 0.5),
             Finish::Concrete => (3.0, 0.92, 0.0, 0.3),
-            Finish::Brick => (1.0, 0.94, 0.0, 0.25),
+            Finish::Brick => (2.0, 0.94, 0.0, 0.25),
             Finish::Wood => (1.2, 0.78, 0.0, 0.3),
             Finish::Tarmac => (4.0, 0.95, 0.0, 0.25),
             Finish::Sand => (5.0, 0.97, 0.0, 0.2),
@@ -292,7 +323,7 @@ fn finish(mut cache: ResMut<Cache>, mut images: ResMut<Assets<Image>>, mut mater
             Finish::Skin => (0.5, 0.58, 0.0, 0.4),
             Finish::Glossy => (0.5, 0.18, 0.0, 0.5),
             Finish::Glass => (1.0, 0.05, 0.0, 0.6),
-            Finish::Glow => (1.0, 1.0, 0.0, 0.0),
+            Finish::Glow | Finish::Shade => (1.0, 1.0, 0.0, 0.0),
         };
         let (color, normal) = textures.remove(&finish).unwrap_or_default();
         let material = StandardMaterial {
@@ -303,8 +334,8 @@ fn finish(mut cache: ResMut<Cache>, mut images: ResMut<Assets<Image>>, mut mater
             perceptual_roughness: rough,
             metallic: metal,
             reflectance: reflect,
-            alpha_mode: if finish == Finish::Glass { AlphaMode::Blend } else { AlphaMode::Opaque },
-            unlit: finish == Finish::Glow,
+            alpha_mode: if matches!(finish, Finish::Glass | Finish::Shade) { AlphaMode::Blend } else { AlphaMode::Opaque },
+            unlit: matches!(finish, Finish::Glow | Finish::Shade),
             ..default()
         };
         cache.finishes.insert(finish, materials.add(material));

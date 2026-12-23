@@ -21,6 +21,7 @@ use crate::{
     props::{Broke, Fades, Fuse, Jet},
     shapes::{Shape, between, srgb},
     sound::{Play, Sound},
+    textures::{fbm, noise, tiling},
     tools::Dice,
     tuning::Tuning,
     viewmodel::Muzzle,
@@ -42,10 +43,20 @@ enum Stuff {
     Blood,
     Fire,
     Spark,
+    /// What stands before a muzzle.
+    Star,
 }
+
+/// How many steps a puff fades in: everything in the same step is drawn at
+/// once.
+const STEPS: usize = 7;
 
 #[derive(Component)]
 struct Puff {
+    stuff: Stuff,
+    turn: f32,
+    spin: f32,
+    step: usize,
     velocity: Vec3,
     age: f32,
     life: f32,
@@ -64,8 +75,9 @@ struct Kit {
     card: Handle<Mesh>,
     hole: Handle<Mesh>,
     streak: Handle<Mesh>,
-    stuff: [Handle<StandardMaterial>; 5],
-    dark: Handle<StandardMaterial>,
+    stuff: [[Handle<StandardMaterial>; STEPS]; 6],
+    /// In steel, in wood, and in everything else.
+    holes: [Handle<StandardMaterial>; 3],
 }
 
 pub struct EffectsPlugin;
@@ -80,21 +92,59 @@ impl Plugin for EffectsPlugin {
 }
 
 fn prepare(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>) {
-    let soft = images.add(crate::textures::tiling(64, true, |x, y| {
-        let r = (Vec2::new(x as f32, y as f32) - 31.5).length() / 31.5;
-        [1.0, 1.0, 1.0, (1.0 - r).clamp(0.0, 1.0).powf(1.4)]
+    let round = |x: usize, y: usize, n: f32| Vec2::new(x as f32 + 0.5 - n / 2.0, y as f32 + 0.5 - n / 2.0) / (n / 2.0);
+    let soft = images.add(tiling(64, true, |x, y| [1.0, 1.0, 1.0, (1.0 - round(x, y, 64.0).length()).clamp(0.0, 1.0).powf(1.4)]));
+    // A billow: lumps that thin out toward the rim, lighter on top.
+    let billow = images.add(tiling(128, true, |x, y| {
+        let p = round(x, y, 128.0);
+        // Its outline is drawn out into wisps.
+        let bent = p + 0.55 * Vec2::new(noise(p.x * 2.2 + 7.0, p.y * 2.2 + 3.0, 0, 203) - 0.5, noise(p.x * 2.2 + 1.0, p.y * 2.2 + 8.0, 0, 204) - 0.5);
+        let lumps = fbm(bent.x * 3.0 + 9.0, bent.y * 3.0 + 9.0, 0, 5, 201);
+        let body = (lumps * 1.9 - 0.45 - bent.length() * 1.05).clamp(0.0, 1.0);
+        let light = 0.72 + 0.45 * (fbm(p.x * 3.1 + 5.0, p.y * 3.1 + 5.4, 0, 3, 202) - 0.5) - 0.20 * p.y;
+        [light, light, light, body.powf(0.9) * (1.0 - p.length()).clamp(0.0, 0.25) * 4.0]
     }));
-    let mut look = |color: LinearRgba, add: bool| {
-        materials.add(StandardMaterial { base_color: color.into(), base_color_texture: Some(soft.clone()), unlit: true, alpha_mode: if add { AlphaMode::Add } else { AlphaMode::Blend }, cull_mode: None, ..default() })
+    // Tongues of fire out of a hot middle.
+    let star = images.add(tiling(128, true, |x, y| {
+        let p = round(x, y, 128.0);
+        let (r, a) = (p.length(), p.y.atan2(p.x));
+        let tongue = 0.34 + 0.62 * ((a * 2.5).cos().abs().powi(7) * (0.75 + 0.25 * (a * 3.0).sin())).max(0.45 * ((a + 0.6) * 3.5).cos().abs().powi(9));
+        let hot = (1.0 - r / tongue).clamp(0.0, 1.0).powf(0.8);
+        [1.0, 0.55 + 0.45 * hot, 0.25 + 0.75 * hot * hot, hot]
+    }));
+    // Holes: black in the middle, round it what has been chipped off.
+    let mut hole = |rim: Vec3, chips: f32, seed: u32| {
+        let image = images.add(tiling(64, true, move |x, y| {
+            let p = round(x, y, 64.0);
+            let a = p.y.atan2(p.x);
+            let ragged = 1.0 + chips * (noise(a.cos() * 2.4 + 9.0, a.sin() * 2.4 + 9.0, 0, seed) - 0.5) * 1.5;
+            let r = p.length() / ragged;
+            let black = ((0.30 - r) * 14.0).clamp(0.0, 1.0);
+            let ring = ((0.66 - r) * 6.0).clamp(0.0, 1.0);
+            let c = (rim * (0.75 + 0.5 * noise(p.x * 9.0 + 20.0, p.y * 9.0 + 20.0, 0, seed + 1))).lerp(Vec3::splat(0.015), black);
+            let soot = (1.0 - p.length()).clamp(0.0, 1.0) * 0.45;
+            let c = Vec3::splat(0.05).lerp(c, ring.max(black));
+            [c.x, c.y, c.z, ring.max(black).max(soot)]
+        }));
+        materials.add(StandardMaterial { base_color_texture: Some(image), perceptual_roughness: 0.9, alpha_mode: AlphaMode::Blend, depth_bias: 40.0, ..default() })
+    };
+    let holes = [hole(Vec3::new(0.70, 0.70, 0.72), 0.15, 211), hole(Vec3::new(0.62, 0.45, 0.28), 0.7, 212), hole(Vec3::new(0.66, 0.63, 0.58), 1.0, 213)];
+    let mut look = |color: LinearRgba, texture: &Handle<Image>, add: bool| {
+        std::array::from_fn(|step| {
+            // The last steps are nearly nothing.
+            let left = 1.0 - step as f32 / STEPS as f32;
+            let color = if add { color * left } else { color.with_alpha(color.alpha * left) };
+            materials.add(StandardMaterial { base_color: color.into(), base_color_texture: Some(texture.clone()), unlit: true, alpha_mode: if add { AlphaMode::Add } else { AlphaMode::Blend }, cull_mode: None, ..default() })
+        })
     };
     let stuff = [
-        look(LinearRgba::new(0.42, 0.38, 0.32, 0.5), false),
-        look(LinearRgba::new(0.10, 0.10, 0.10, 0.45), false),
-        look(LinearRgba::new(0.22, 0.008, 0.008, 0.9), false),
-        look(LinearRgba::new(9.0, 3.2, 0.7, 0.8), true),
-        look(LinearRgba::new(14.0, 8.0, 3.0, 1.0), true),
+        look(LinearRgba::new(0.60, 0.52, 0.43, 0.75), &billow, false),
+        look(LinearRgba::new(0.24, 0.235, 0.23, 0.65), &billow, false),
+        look(LinearRgba::new(0.26, 0.010, 0.010, 0.95), &billow, false),
+        look(LinearRgba::new(9.0, 3.2, 0.7, 0.8), &billow, true),
+        look(LinearRgba::new(14.0, 8.0, 3.0, 1.0), &soft, true),
+        look(LinearRgba::new(16.0, 9.0, 3.6, 1.0), &star, true),
     ];
-    let dark = look(LinearRgba::new(0.012, 0.011, 0.010, 1.0), false);
     let mut bar = Shape::default();
     bar.cuboid(Transform::IDENTITY, Vec3::ONE, Vec3::ONE);
     let streak = meshes.add(bar.mesh());
@@ -102,7 +152,7 @@ fn prepare(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materia
     for _ in 0..24 {
         commands.spawn((Streak, Mesh3d(streak.clone()), MeshMaterial3d(glow.clone()), Transform::default(), Visibility::Hidden, NotShadowCaster));
     }
-    commands.insert_resource(Kit { card: meshes.add(Rectangle::new(1.0, 1.0)), hole: meshes.add(Rectangle::new(1.0, 1.0)), streak, stuff, dark });
+    commands.insert_resource(Kit { card: meshes.add(Rectangle::new(1.0, 1.0)), hole: meshes.add(Rectangle::new(1.0, 1.0)), streak, stuff, holes });
 }
 
 impl Kit {
@@ -111,8 +161,12 @@ impl Kit {
             Stuff::Blood | Stuff::Spark => 9.0,
             Stuff::Fire | Stuff::Smoke => -1.2,
             Stuff::Dust => 0.6,
+            Stuff::Star => 0.0,
         };
-        commands.spawn((Puff { velocity, age: 0.0, life, size, fall }, Mesh3d(self.card.clone()), MeshMaterial3d(self.stuff[stuff as usize].clone()), Transform::from_translation(at).with_scale(Vec3::splat(size.0)), NotShadowCaster));
+        // Each turned some other way, and turning on.
+        let any = crate::textures::hash((at.x * 7919.0) as i32 ^ (velocity.y * 104_729.0) as i32, (at.z * 7907.0 + velocity.x * 13_007.0) as i32, 205);
+        let (turn, spin) = (any * std::f32::consts::TAU, ((any * 97.0).fract() - 0.5) * 1.6);
+        commands.spawn((Puff { stuff, turn, spin, step: 0, velocity, age: 0.0, life, size, fall }, Mesh3d(self.card.clone()), MeshMaterial3d(self.stuff[stuff as usize][0].clone()), Transform::from_translation(at).with_scale(Vec3::splat(size.0)), NotShadowCaster));
     }
 
     fn flash(&self, commands: &mut Commands, at: Vec3, power: f32, last: f32) {
@@ -123,9 +177,14 @@ impl Kit {
 fn shots(mut commands: Commands, kit: Res<Kit>, muzzle: Res<Muzzle>, players: Query<(), With<Player>>, mut fired: MessageReader<Fired>, mut dice: Local<Dice>) {
     for shot in fired.read() {
         let mine = players.contains(shot.by);
-        let (at, size) = if mine { (muzzle.0.translation + shot.dir * 0.03, 0.11) } else { (shot.from, 0.4) };
-        kit.puff(&mut commands, Stuff::Spark, at, shot.dir * 0.5, (size, size * 1.6), 0.045);
-        kit.puff(&mut commands, Stuff::Smoke, at + shot.dir * 0.1, shot.dir * 1.6 + dice.ball() * 0.2, (size * 0.4, size * 2.5), 0.5);
+        let (at, size) = if mine { (muzzle.0.translation + shot.dir * 0.03, 0.12) } else { (shot.from, 0.34) };
+        let size = size * (0.8 + 0.4 * dice.unit());
+        kit.puff(&mut commands, Stuff::Star, at + shot.dir * size * 0.2, shot.dir * 0.5 + dice.ball() * 0.01, (size * 1.7, size * 2.3), 0.042);
+        kit.puff(&mut commands, Stuff::Spark, at, shot.dir * 0.5, (size * 0.9, size * 1.3), 0.045);
+        for k in 0..3 {
+            let on = k as f32 * 0.6;
+            kit.puff(&mut commands, Stuff::Smoke, at + shot.dir * (0.05 + 0.1 * on), shot.dir * (0.6 + 1.5 * on) + dice.ball() * 0.25, (size * 0.6, size * (2.6 + 1.4 * on)), 0.45 + 0.4 * dice.unit());
+        }
         kit.flash(&mut commands, at + shot.dir * 0.2, 60_000.0, 0.05);
     }
 }
@@ -139,14 +198,14 @@ fn impacts(mut commands: Commands, kit: Res<Kit>, places: Query<&GlobalTransform
         let (stuff, n) = match hit.surface {
             Surface::Flesh | Surface::Fruit => (Stuff::Blood, 6),
             Surface::Steel => (Stuff::Spark, 6),
-            _ => (Stuff::Dust, 5),
+            _ => (Stuff::Dust, 6),
         };
         for _ in 0..n {
             let velocity = (out + dice.ball() * 0.8) * (1.0 + 3.0 * dice.unit());
             let (size, life) = match stuff {
                 Stuff::Spark => ((0.03, 0.01), 0.25),
                 Stuff::Blood => ((0.05, 0.12), 0.35),
-                _ => ((0.05, 0.38), 0.6),
+                _ => ((0.10, 0.45 + 0.45 * dice.unit()), 0.5 + 0.7 * dice.unit()),
             };
             kit.puff(&mut commands, stuff, hit.at + out * 0.02, velocity, size, life);
         }
@@ -156,7 +215,13 @@ fn impacts(mut commands: Commands, kit: Res<Kit>, places: Query<&GlobalTransform
         let Ok(on) = places.get(hit.on) else { continue };
         let place = Transform::from_translation(hit.at + out * 0.004).looking_to(-out, if out.y.abs() > 0.9 { Vec3::X } else { Vec3::Y });
         let local = GlobalTransform::from(place).reparented_to(on);
-        let hole = commands.spawn((Mesh3d(kit.hole.clone()), MeshMaterial3d(kit.dark.clone()), local.with_scale(Vec3::splat(0.055)), NotShadowCaster, ChildOf(hit.on))).id();
+        let (which, wide) = match hit.surface {
+            Surface::Steel => (0, 0.045),
+            Surface::Wood => (1, 0.060),
+            _ => (2, 0.085),
+        };
+        let local = local.with_rotation(local.rotation * Quat::from_rotation_z(dice.unit() * std::f32::consts::TAU));
+        let hole = commands.spawn((Mesh3d(kit.hole.clone()), MeshMaterial3d(kit.holes[which].clone()), local.with_scale(Vec3::splat(wide * (0.8 + 0.5 * dice.unit()))), NotShadowCaster, ChildOf(hit.on))).id();
         holes.push_back(hole);
         if holes.len() > 160
             && let Some(old) = holes.pop_front()
@@ -225,10 +290,10 @@ fn cases(mut commands: Commands, mut ejects: MessageReader<Eject>, mut brass: Lo
     }
 }
 
-fn drift(mut commands: Commands, time: Res<Time>, eyes: Query<&Transform, (With<Eyes>, Without<Puff>)>, mut puffs: Query<(Entity, &mut Puff, &mut Transform)>) {
+fn drift(mut commands: Commands, time: Res<Time>, kit: Res<Kit>, eyes: Query<&Transform, (With<Eyes>, Without<Puff>)>, mut puffs: Query<(Entity, &mut Puff, &mut Transform, &mut MeshMaterial3d<StandardMaterial>)>) {
     let dt = time.delta_secs();
     let Some(eye) = eyes.iter().next() else { return };
-    for (entity, mut p, mut at) in &mut puffs {
+    for (entity, mut p, mut at, mut material) in &mut puffs {
         p.age += dt;
         let t = p.age / p.life;
         if t >= 1.0 {
@@ -239,9 +304,16 @@ fn drift(mut commands: Commands, time: Res<Time>, eyes: Query<&Transform, (With<
         p.velocity.y -= fall * dt;
         p.velocity *= (-1.8 * dt).exp();
         at.translation += p.velocity * dt;
-        at.rotation = eye.rotation;
-        // Grows, then shrinks away in its last third.
-        at.scale = Vec3::splat(p.size.0.lerp(p.size.1, t.sqrt()) * ((1.0 - t) * 3.0).min(1.0));
+        p.turn += p.spin * dt;
+        at.rotation = eye.rotation * Quat::from_rotation_z(p.turn);
+        // It spreads and thins out; what glows shrinks as well.
+        let shrinks = if matches!(p.stuff, Stuff::Spark | Stuff::Fire) { ((1.0 - t) * 3.0).min(1.0) } else { 1.0 };
+        at.scale = Vec3::splat(p.size.0.lerp(p.size.1, t.sqrt()) * shrinks);
+        let step = ((t * 1.25 - 0.25).max(0.0) * STEPS as f32) as usize;
+        if step != p.step && step < STEPS {
+            p.step = step;
+            material.0 = kit.stuff[p.stuff as usize][step].clone();
+        }
     }
 }
 

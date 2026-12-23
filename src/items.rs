@@ -88,10 +88,22 @@ pub fn spawn(commands: &mut Commands, item: Item, ground: Vec3) -> Entity {
     commands.spawn((item, Loose, Drawn(model(item)), Transform::from_translation(ground + Vec3::Y * 0.6).with_scale(Vec3::splat(size)), Visibility::default())).id()
 }
 
+/// Comes out only when whoever had it has fallen: seconds until then.
+#[derive(Component)]
+pub struct Late(pub f32);
+
 /// They turn, so that one sees they can be had.
-fn turn(time: Res<Time>, mut items: Query<&mut Transform, With<Item>>) {
-    for mut at in &mut items {
+fn turn(mut commands: Commands, time: Res<Time>, mut items: Query<(Entity, &mut Transform, Option<&mut Late>), With<Item>>) {
+    for (entity, mut at, late) in &mut items {
         at.rotate_y(1.4 * time.delta_secs());
+        if let Some(mut late) = late {
+            late.0 -= time.delta_secs();
+            // The last third of a second it grows.
+            at.scale = Vec3::splat((1.0 - late.0 / 0.35).clamp(0.01, 1.0));
+            if late.0 <= 0.0 {
+                commands.entity(entity).remove::<Late>();
+            }
+        }
     }
 }
 

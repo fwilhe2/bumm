@@ -184,6 +184,8 @@ struct Kept {
     aim: bool,
     crouch: bool,
     run: bool,
+    /// Down out of a run: seconds until one may be up and running again.
+    slides: f32,
     /// How long the arrow keys have been turning the head, s.
     turning: f32,
 }
@@ -303,13 +305,21 @@ fn read(
     // Running stops with the stick, and nobody runs on their knees.
     kept.run &= go.length() > 0.3;
     run |= kept.run;
+    kept.slides -= dt;
+    let down = hit(KeyCode::KeyC) || pads.iter().any(|p| p.just_pressed(GamepadButton::East) || p.just_pressed(GamepadButton::RightThumb));
+    if run && go.y > 0.3 && down {
+        kept.slides = 0.85;
+    }
+    if intent.jump || hit(KeyCode::Space) {
+        kept.slides = 0.0;
+    }
     if (run && go.length() > 0.3) || intent.jump || hit(KeyCode::Space) {
         kept.crouch = false;
     }
 
     intent.go = go;
     intent.run = run;
-    intent.crouch = kept.crouch || key(KeyCode::ControlLeft);
+    intent.crouch = kept.crouch || kept.slides > 0.0 || key(KeyCode::ControlLeft);
     intent.aim = aim || kept.aim;
     intent.trigger = trigger;
     intent.pulled |= pulled;

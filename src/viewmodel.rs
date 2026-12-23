@@ -113,6 +113,11 @@ struct Motion {
     down: f32,
     walk: f32,
     slide: f32,
+    /// Sliding along the ground, and going sideways, −1 to 1.
+    slip: f32,
+    aside: f32,
+    /// How far a reload had come in the last frame.
+    reload: f32,
     /// A case is still to come out, when the pump or bolt goes back.
     spent: bool,
     kicks: u32,
@@ -200,7 +205,9 @@ fn carry(
     let toward = |now: &mut f32, to: f32, rate: f32| *now += (to - *now) * (1.0 - (-rate * dt).exp());
     let runs = intent.run && speed > tuning.walk.pace * 1.15 && !matches!(arsenal.doing, Doing::Reload(..));
     toward(&mut m.run, runs as i32 as f32, 11.0);
-    toward(&mut m.down, (lifter.carries().is_some() || player.dead.is_some()) as i32 as f32, 13.0);
+    toward(&mut m.down, (lifter.carries().is_some() || player.dead.is_some() || walker.climb.is_some()) as i32 as f32, 13.0);
+    toward(&mut m.slip, walker.sliding.is_some() as i32 as f32, 9.0);
+    toward(&mut m.aside, (Quat::from_rotation_y(-player.yaw) * walker.velocity).x / tuning.walk.pace.max(0.5), 7.0);
     toward(&mut m.walk, if walker.grounded { (speed / 4.0).min(1.5) } else { 0.0 }, 9.0);
 
     // The hands' place: at the hip, or with the sight before the eye.
@@ -212,10 +219,17 @@ fn carry(
     let calm = 1.0 - 0.86 * aim;
     let t = time.elapsed_secs();
     place.translation += Vec3::new((t * 0.9).sin() * 0.0012, (t * 1.7).sin() * 0.0018, 0.0) * calm;
-    let phase = walker.strode / 1.55 * std::f32::consts::PI;
+    let phase = walker.paces * std::f32::consts::PI;
     let stride = m.walk * calm;
     place.translation += Vec3::new(phase.sin() * 0.010, -(phase * 2.0).cos().abs() * 0.008, 0.0) * stride;
     place.rotate_local(Quat::from_euler(EulerRot::YXZ, phase.sin() * 0.012 * stride, (phase * 2.0).sin() * 0.008 * stride, phase.sin() * 0.022 * stride));
+    // Leaning into the way gone, down on the knees, and landing on them.
+    let low = walker.crouched().clamp(0.0, 1.0) * (1.0 - aim);
+    let aside = m.aside.clamp(-1.4, 1.4) * calm;
+    place.translation += Vec3::new(-0.006 * aside - 0.010 * low, -0.006 * low, 0.008 * low);
+    place.rotate_local(Quat::from_euler(EulerRot::YXZ, 0.012 * aside, 0.0, -0.045 * aside + 0.07 * low));
+    place.translation.y -= player.dip.x * 0.22 * (1.0 - 0.6 * aim);
+    place.rotate_local(Quat::from_rotation_x(-player.dip.x * 0.55 * (1.0 - 0.8 * aim)));
     if !walker.grounded {
         place.translation.y += (walker.velocity.y * 0.006).clamp(-0.03, 0.02) * calm;
     }
@@ -226,6 +240,14 @@ fn carry(
     // Running: across the body, muzzle down and to the left.
     place.translation += Vec3::new(-0.035, -0.045, 0.045) * m.run;
     place.rotate_local(Quat::from_euler(EulerRot::YXZ, 0.75 * m.run, -0.42 * m.run, 0.25 * m.run));
+    // It swings from one side to the other with the arms, and dips with
+    // every step.
+    let run = m.run * if walker.grounded { 1.0 } else { 0.3 };
+    place.translation += Vec3::new(phase.sin() * 0.020, -phase.cos().powi(2) * 0.018, phase.cos() * 0.010) * run;
+    place.rotate_local(Quat::from_euler(EulerRot::YXZ, phase.sin() * 0.075 * run, phase.cos().powi(2) * -0.045 * run, phase.sin() * -0.06 * run));
+    // Sliding, it is held up and over to the side.
+    place.translation += Vec3::new(-0.020, 0.014, 0.015) * m.slip * (1.0 - aim);
+    place.rotate_local(Quat::from_euler(EulerRot::YXZ, 0.05 * m.slip, 0.05 * m.slip, 0.38 * m.slip * (1.0 - 0.8 * aim)));
     // Up into the hands, and away.
     let away = match arsenal.doing {
         Doing::Draw(t) => 1.0 - ease(t, 0.0, DRAW),
@@ -249,6 +271,24 @@ fn carry(
     if let Doing::Reload(t, total) = arsenal.doing {
         let p = t / total;
         let tilt = bump(p, 0.0, 0.16, 0.84, 1.0);
+        // Out, in with a slap, the bolt: each goes through the hands.
+        let past = |at: f32| m.reload < at && p >= at && slot != SHOTGUN;
+        if past(0.19) {
+            m.back.v += Vec3::new(0.0, -0.22, 0.0);
+            m.twist.v += Vec3::new(-0.9, 0.4, -1.1);
+        }
+        if past(0.585) {
+            m.back.v += Vec3::new(0.0, 0.42, 0.05);
+            m.twist.v += Vec3::new(1.7, -0.3, 0.9);
+        }
+        if past(0.865) {
+            m.back.v += Vec3::new(0.0, 0.05, 0.40);
+            m.twist.v += Vec3::new(0.8, 0.5, 1.2);
+        }
+        m.reload = p;
+        // And it is never quite still in between.
+        let drift = (p * 9.0).sin() * tilt;
+        place.rotate_local(Quat::from_euler(EulerRot::YXZ, 0.020 * drift, 0.016 * drift, -0.030 * drift));
         let pocket = Vec3::new(-0.10, -0.42, 0.05);
         if slot == SHOTGUN {
             // Shell after shell: the gun stays turned up in between.
@@ -284,6 +324,9 @@ fn carry(
                 }
             }
         }
+    }
+    if !matches!(arsenal.doing, Doing::Reload(..)) {
+        m.reload = 0.0;
     }
     if let Some(spec) = spec
         && manual

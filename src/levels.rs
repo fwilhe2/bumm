@@ -13,13 +13,14 @@ use crate::{
     guns::{CARBINE, LIFTER, PISTOL, RIFLE, SHOTGUN},
     harm::{Layer, Solid, Surface},
     items::{self, Item},
-    look::{Drawn, Finish, Model},
+    look::{Drawn, Finish, Model, NoShadow},
     mission::{Checkpoint, Door, EXIT, Raises, Scenery, Switch, Target, Zone},
     props::{self, Kind},
+    scenery::{self, Face, Wear, beside, slab},
     shapes::{Shape, srgb},
     sky::Mood,
     textures::hash,
-    yard::fixed,
+    yard::{built, fixed},
 };
 
 pub struct Level {
@@ -313,6 +314,28 @@ impl Plan {
         roofs.into_iter().map(|r| r == Some(true)).collect()
     }
 
+    /// How far it is from a point to the nearest thing that is built, up
+    /// to a metre: for the shade it is in.
+    fn gap(&self, roofs: &[bool], p: Vec3) -> f32 {
+        let (x, z) = ((p.x / SIDE + self.wide as f32 / 2.0).floor() as i32, (p.z / SIDE + self.deep as f32 / 2.0).floor() as i32);
+        let mut gap = p.y.min(1.0);
+        for (a, b) in (-1..=1).flat_map(|a| (-1..=1).map(move |b| (x + a, z + b))) {
+            let spot = self.spot(a, b);
+            let mut stands = |low: f32, high: f32, wide: f32, deep: f32| gap = gap.min(beside(p, spot + Vec3::Y * (low + high) / 2.0, Vec3::new(wide, high - low, deep)));
+            match self.at(a, b) {
+                Thing::Wall => stands(0.0, HIGH, SIDE, SIDE),
+                Thing::Door(..) => stands(DOOR, HIGH, SIDE, SIDE),
+                Thing::Raised | Thing::Lookout => stands(0.0, RAISED, SIDE, SIDE),
+                Thing::Cover => stands(0.0, 1.15, 1.8, 0.45),
+                _ => {}
+            }
+            if a >= 0 && b >= 0 && a < self.wide && b < self.deep && roofs[(b * self.wide + a) as usize] {
+                stands(HIGH - 0.2, HIGH, SIDE, SIDE);
+            }
+        }
+        gap
+    }
+
     /// As few rectangles as easily found over the squares wanted: first
     /// corner, squares along x and along z.
     fn boxes(&self, wanted: impl Fn(i32, i32) -> bool) -> Vec<(i32, i32, i32, i32)> {
@@ -367,33 +390,70 @@ pub fn build(c: &mut Commands, level: &Level) -> Vec3 {
     };
 
     let (wide, deep) = (plan.wide as f32 * SIDE, plan.deep as f32 * SIDE);
-    fixed(c, at(up(-0.5)), Vec3::new(wide + 80.0, 1.0, deep + 80.0), 0.0, Finish::Sand, sand, Surface::Dirt);
+    let roofs = plan.roofs();
+    let roofed = |x: i32, z: i32| roofs[(z * plan.wide + x) as usize];
+    let gap = |p: Vec3| plan.gap(&roofs, p);
+    let number = LEVELS.iter().position(|l| l.name == level.name).unwrap_or(0) as i32;
+
+    // One stands on more than there is to see.
+    let ground = slab(up(-0.5), Vec3::new(wide + 8.0, 1.0, deep + 8.0), sand, Wear::Ground, &gap);
+    let ground = built(c, at(up(-0.5)), Vec3::new(wide + 80.0, 1.0, deep + 80.0), Finish::Sand, ground, Surface::Dirt);
+    c.entity(ground).insert(NoShadow);
+    scenery::beyond(c, (wide.max(deep) / 2.0) * 1.2, number, level.mood == Mood::Night);
     for square in plan.boxes(|x, z| plan.at(x, z) == Thing::Wall) {
         let (place, size) = over(square, 0.0, HIGH);
-        fixed(c, place, size, 0.0, finish, color, Surface::Concrete);
+        built(c, place, size, finish, slab(place.translation, size, color, Wear::Wall, &gap), Surface::Concrete);
         // A foot and a coping, or it is only a slab.
         let (foot, wider) = (over(square, 0.0, 0.32), Vec3::new(0.07, 0.0, 0.07));
         let top = over(square, HIGH, HIGH + 0.14);
         for (at, size) in [(foot.0, foot.1 + wider), (top.0, top.1 + wider * 2.0)] {
-            let mut shape = Shape::default();
-            shape.block(Transform::IDENTITY, size, 0.02, grey * 0.8);
-            c.spawn((Scenery, Drawn::new(Model::one(Finish::Concrete, shape)), at, Visibility::default()));
+            c.spawn((Scenery, Drawn::new(Model::one(Finish::Concrete, slab(at.translation, size, grey * 0.85, Wear::Wall, &gap))), at, Visibility::default()));
         }
     }
-    let roofs = plan.roofs();
-    let roofed = |x: i32, z: i32| roofs[(z * plan.wide + x) as usize];
     for square in plan.boxes(roofed) {
         let (place, size) = over(square, HIGH - 0.2, HIGH);
-        fixed(c, place, size, 0.0, Finish::Concrete, grey, Surface::Concrete);
+        built(c, place, size, Finish::Concrete, slab(place.translation, size, grey, Wear::Floor, &gap), Surface::Concrete);
     }
     for square in plan.boxes(|x, z| roofed(x, z) || matches!(plan.at(x, z), Thing::Door(..) | Thing::Window)) {
         let (place, size) = over(square, -0.5, 0.015);
-        fixed(c, place, size, 0.0, Finish::Concrete, grey, Surface::Concrete);
+        built(c, place, size, Finish::Concrete, slab(place.translation, size, grey, Wear::Floor, &gap), Surface::Concrete);
     }
     for square in plan.boxes(|x, z| matches!(plan.at(x, z), Thing::Raised | Thing::Lookout)) {
         let (place, size) = over(square, 0.0, RAISED);
-        fixed(c, place, size, 0.03, Finish::Concrete, grey, Surface::Concrete);
+        built(c, place, size, Finish::Concrete, slab(place.translation, size, grey, Wear::Wall, &gap), Surface::Concrete);
     }
+
+    // What hangs on the walls, lies about, and holds the ceilings up.
+    let (mut hung, mut lies) = (Model::default(), Model::default());
+    let solid = |x: i32, z: i32| matches!(plan.at(x, z), Thing::Wall | Thing::Window | Thing::Door(..));
+    for (x, z, thing) in plan.all() {
+        if thing == Thing::Wall {
+            for (k, (a, b)) in [(1, 0), (-1, 0), (0, 1), (0, -1)].into_iter().enumerate() {
+                let inside = (0..plan.wide).contains(&(x + a)) && (0..plan.deep).contains(&(z + b));
+                // Doors slide into the walls beside them; stairs go along.
+                if inside && !solid(x + a, z + b) && !matches!(plan.at(x + a, z + b), Thing::Raised | Thing::Lookout | Thing::Stairs(..)) {
+                    let normal = Vec3::new(a as f32, 0.0, b as f32);
+                    let face = Face { at: plan.spot(x, z) + normal * SIDE / 2.0, normal, roofed: roofed(x + a, z + b), chance: hash(x * 4 + k as i32, z, 21 + number as u32) };
+                    scenery::dress(&mut hung, face, HIGH - if roofed(x + a, z + b) { 0.2 } else { 0.0 });
+                }
+            }
+            continue;
+        }
+        if !solid(x, z) && roofed(x, z) {
+            for (a, b, along) in [(1, 0, Vec3::Z), (0, 1, Vec3::X)] {
+                // Across the shorter way, every other square.
+                let run = |a: i32, b: i32| (1..).take_while(|i| plan.at(x + a * i, z + b * i) != Thing::Wall && roofed(x + a * i, z + b * i)).count() + (1..).take_while(|i| plan.at(x - a * i, z - b * i) != Thing::Wall && roofed(x - a * i, z - b * i)).count();
+                let (ahead, aside) = (run(a, b), run(b, a));
+                if (aside < ahead || (aside == ahead && a == 1)) && (x * a + z * b) % 2 == 0 && !solid(x + a, z + b) && roofed(x + a, z + b) {
+                    scenery::beam(&mut hung, plan.spot(x, z) + Vec3::new(a as f32, 0.0, b as f32) * SIDE / 2.0 + up(HIGH - 0.2), along);
+                }
+            }
+        } else if !solid(x, z) && !matches!(thing, Thing::Raised | Thing::Lookout | Thing::Stairs(..) | Thing::Zone(_)) {
+            scenery::litter(&mut lies, plan.spot(x, z), x * 64 + z, &gap);
+        }
+    }
+    c.spawn((Scenery, Drawn::new(hung), Transform::default(), Visibility::default()));
+    c.spawn((Scenery, NoShadow, Drawn::new(lies), Transform::default(), Visibility::default()));
 
     let mut start = Vec3::ZERO;
     for (x, z, thing) in plan.all() {
@@ -448,11 +508,15 @@ pub fn build(c: &mut Commands, level: &Level) -> Vec3 {
                 let beside = plan.at(x + along.x.round() as i32, z + along.z.round() as i32);
                 let away = if beside == Thing::Wall { along } else { -along };
                 let shut = spot + up(DOOR / 2.0 + 0.02);
-                let mut m = Model::default();
-                m.of(Finish::Paint).block(Transform::IDENTITY, Vec3::new(SIDE - 0.02, DOOR, 0.12), 0.01, srgb(r, g, b));
-                for y in [-0.7, 0.0, 0.7] {
-                    m.of(Finish::Steel).block(at(up(y)), Vec3::new(SIDE - 0.2, 0.06, 0.15), 0.01, Vec3::splat(0.4));
+                let m = scenery::door(SIDE, DOOR, srgb(r, g, b) * 0.42);
+                // What it slides in.
+                let mut frame = Shape::default();
+                let paint = srgb(0.24, 0.25, 0.26);
+                for x in [-1.0, 1.0] {
+                    frame.block(at(Vec3::new(x * (SIDE / 2.0 - 0.02), 0.0, 0.0)), Vec3::new(0.10, DOOR, 0.40), 0.01, paint);
                 }
+                frame.block(at(up(DOOR / 2.0 - 0.03)), Vec3::new(SIDE, 0.10, 0.40), 0.01, paint);
+                c.spawn((Scenery, Drawn::new(Model::one(Finish::Paint, frame)), at(shut).with_rotation(turn), Visibility::default()));
                 c.spawn((
                     (Door { needs, shut, open: shut + away * (SIDE - 0.1), moved: 0.0, opens: false }, Scenery),
                     (RigidBody::Kinematic, Collider::cuboid(SIDE, DOOR, 0.12), Layer::fixed(), Solid::hollow(Surface::Steel, 0.006)),
@@ -706,20 +770,80 @@ mod tests {
     #[derive(Resource, Default)]
     struct Put(Option<Vec3>);
 
-    #[test]
-    fn the_dead_start_again_at_the_checkpoint_with_what_they_had() {
+    /// The first level, with nobody who shoots.
+    fn depot() -> App {
         let mut app = game(Place(1));
         app.init_resource::<Put>().add_systems(FixedUpdate, |mut put: ResMut<Put>, mut players: Query<&mut Transform, With<Player>>| {
             if let (Some(to), Ok(mut at)) = (put.0.take(), players.single_mut()) {
                 at.translation = to;
             }
         });
+        app.world_mut().resource_mut::<Tuning>().foes.blind = true;
         run(&mut app, 0.5);
+        app
+    }
+
+    /// Puts the player there looking north, and lets them do something for
+    /// a while: where their feet and what their speed was at each step.
+    fn act(app: &mut App, from: Vec3, seconds: f32, mut what: impl FnMut(f32, &mut Intent)) -> Vec<(Vec3, f32, bool)> {
+        app.world_mut().resource_mut::<Put>().0 = Some(from + Vec3::Y * 0.95);
+        run(app, 0.2);
+        (0..(seconds * 60.0) as usize)
+            .map(|i| {
+                let world = app.world_mut();
+                let (mut player, mut intent) = world.query::<(&mut Player, &mut Intent)>().single_mut(world).unwrap();
+                player.yaw = 0.0;
+                *intent = Intent::default();
+                what(i as f32 / 60.0, &mut intent);
+                app.update();
+                let world = app.world_mut();
+                let (walker, at) = world.query_filtered::<(&Walker, &Transform), With<Player>>().single(world).unwrap();
+                (walker.feet(at.translation), walker.velocity.with_y(0.0).length(), walker.sliding.is_some())
+            })
+            .collect()
+    }
+
+    /// Up on what is chest high and down behind it, but not up a wall.
+    #[test]
+    fn cover_can_be_climbed_over_and_walls_cannot() {
+        let plan = Plan::read(&LEVELS[0]);
+        let open = |x, z| matches!(plan.at(x, z), Thing::Open);
+        let mut app = depot();
+        let cover = find(&plan, |t| t == Thing::Cover).into_iter().find(|&(x, z)| open(x, z - 1) && open(x, z + 1) && open(x, z - 2)).unwrap();
+        let at = plan.spot(cover.0, cover.1);
+        let went = act(&mut app, at + Vec3::Z * 1.2, 1.6, |t, i| (i.go, i.jump) = (Vec2::Y, (0.1..0.12).contains(&t)));
+        let high = went.iter().map(|w| w.0.y).fold(0.0, f32::max);
+        let last = went.last().unwrap().0;
+        assert!((1.1..1.4).contains(&high), "{high} m up");
+        assert!(last.z < at.z - 0.5 && last.y < 0.1, "at {last}, not beyond {at}");
+
+        let wall = find(&plan, |t| t == Thing::Wall).into_iter().find(|&(x, z)| z > 0 && open(x, z + 1) && open(x, z + 2)).unwrap();
+        let went = act(&mut app, plan.spot(wall.0, wall.1 + 1), 1.5, |_, i| (i.go, i.jump) = (Vec2::Y, true));
+        let high = went.iter().map(|w| w.0.y).fold(0.0, f32::max);
+        assert!((0.5..1.3).contains(&high), "{high} m up a wall");
+    }
+
+    #[test]
+    fn a_run_goes_on_as_a_slide() {
+        let plan = Plan::read(&LEVELS[0]);
+        let mut app = depot();
+        // Room to the north of it.
+        let (x, z) = find(&plan, |t| t == Thing::Open).into_iter().find(|&(x, z)| (0..6).all(|k| matches!(plan.at(x, z - k), Thing::Open))).unwrap();
+        let went = act(&mut app, plan.spot(x, z), 2.6, |t, i| (i.go, i.run, i.crouch) = (Vec2::Y, true, t > 0.7));
+        let slid: Vec<_> = went.iter().filter(|w| w.2).collect();
+        assert!(slid.len() > 20, "{} steps", slid.len());
+        let far = slid[0].0.distance(slid.last().unwrap().0);
+        assert!((2.0..6.0).contains(&far), "{far} m");
+        assert!(went.last().unwrap().1 < 2.5, "crouched at last, {} m/s", went.last().unwrap().1);
+    }
+
+    #[test]
+    fn the_dead_start_again_at_the_checkpoint_with_what_they_had() {
+        let mut app = depot();
         let plan = Plan::read(&LEVELS[0]);
         let check = find(&plan, |t| t == Thing::Check)[0];
         let there = plan.spot(check.0, check.1);
         let world = app.world_mut();
-        world.resource_mut::<Tuning>().foes.blind = true;
         let me = world.query_filtered::<Entity, With<Player>>().single(world).unwrap();
         world.resource_mut::<Put>().0 = Some(there + Vec3::Y * 0.95);
         run(&mut app, 0.2);

@@ -17,6 +17,7 @@ mod menu;
 mod mission;
 mod player;
 mod props;
+mod scenery;
 mod sculpt;
 mod shapes;
 mod sky;
@@ -31,7 +32,7 @@ mod yard;
 use std::time::Duration;
 
 use avian3d::prelude::*;
-use bevy::{light::{DirectionalLightShadowMap, ShadowFilteringMethod}, prelude::*, window::WindowResolution};
+use bevy::{light::{DirectionalLightShadowMap, ShadowFilteringMethod}, prelude::*, render::RenderPlugin, window::WindowResolution};
 
 /// Everything that happens, with or without anybody watching.
 struct SimPlugin;
@@ -71,7 +72,12 @@ fn main() {
     let place = mission::Place(tools::floats::<1>("BUMM_LEVEL").map_or(0, |[n]| n as usize));
     App::new()
         .insert_resource(place)
-        .add_plugins(DefaultPlugins.set(WindowPlugin { primary_window: Some(window), ..default() }))
+        .add_plugins(
+            DefaultPlugins
+                .set(WindowPlugin { primary_window: Some(window), ..default() })
+                // On a picture everything is there from the first frame on.
+                .set(RenderPlugin { synchronous_pipeline_compilation: std::env::var_os("BUMM_SHOT").is_some(), ..default() }),
+        )
         .insert_resource(DirectionalLightShadowMap { size: 2048 })
         .add_plugins(SimPlugin)
         .add_plugins((
@@ -153,11 +159,34 @@ mod tests {
         let world = app.world_mut();
         let (foe, at) = world.query_filtered::<(Entity, &Transform), With<foes::Foe>>().iter(world).map(|(e, t)| (e, t.translation)).next().unwrap();
         world.write_message(harm::Hurt { body: foe, part: foe, amount: 500.0, push: Vec3::Z * 6.0, at, by: None, how: harm::How::Bullet });
-        run(&mut app, 3.0);
+        for k in 0..6 {
+            run(&mut app, 0.5);
+            let world = app.world_mut();
+            let high = world.query_filtered::<(&Mass, &Transform), Without<props::Kind>>().iter(world).map(|(_, at)| at.translation.y).fold(0.0, f32::max);
+            let fast = world.query_filtered::<(&Mass, &LinearVelocity), Without<props::Kind>>().iter(world).map(|(_, v)| v.length()).fold(0.0, f32::max);
+            println!("{:.1} s: up to {high:.2} m, {fast:.2} m/s", (k + 1) as f32 / 2.0);
+            // Down, not up; and then they lie still.
+            assert!(high < if k == 0 { 1.9 } else { 1.2 }, "{high} m up after {k}");
+            assert!(k < 5 || fast < 0.5, "still {fast} m/s");
+        }
         let world = app.world_mut();
         assert!(world.get_entity(foe).is_err());
-        for (_, at) in world.query_filtered::<(&Mass, &Transform), Without<props::Kind>>().iter(world) {
-            assert!(at.translation.is_finite() && at.translation.y > -0.2 && at.translation.y < 3.0, "a limb at {}", at.translation);
+        let limbs: Vec<Transform> = world.query_filtered::<(&Mass, &Transform), Without<props::Kind>>().iter(world).map(|(_, at)| *at).collect();
+        assert_eq!(limbs.len(), 11, "ten limbs and a gun");
+        for at in &limbs {
+            assert!(at.translation.is_finite() && at.translation.y > -0.2 && at.translation.y < 1.0, "a limb at {}", at.translation);
+        }
+        // Nothing has come off: from the middle nobody is longer than that.
+        let chest = limbs[0].translation;
+        assert!(limbs[..10].iter().all(|at| at.translation.distance(chest) < 1.3), "{limbs:?}");
+        for (joint, one, two) in world.query::<&RevoluteJoint>().iter(world).map(|j| (j, j.body1, j.body2)).collect::<Vec<_>>().iter().map(|j| (j.0.clone(), j.1, j.2)) {
+            let (a, b) = (world.get::<Transform>(one).unwrap(), world.get::<Transform>(two).unwrap());
+            let gap = a.transform_point(joint.local_anchor1().unwrap()).distance(b.translation);
+            assert!(gap < 0.05, "{gap} m between the bones of a joint");
+            let bend = ((a.rotation * joint.local_basis1().unwrap()).inverse() * (b.rotation * joint.local_basis2().unwrap())).to_euler(EulerRot::XYZ);
+            let limit = joint.angle_limit.unwrap();
+            assert!(bend.1.abs() < 0.5 && bend.2.abs() < 0.5, "a joint turned the wrong way: {bend:?}");
+            assert!(bend.0 > limit.min - 0.3 && bend.0 < limit.max + 0.3, "bent by {} of {limit:?}", bend.0);
         }
     }
 }

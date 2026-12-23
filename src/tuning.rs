@@ -41,6 +41,11 @@ pub struct WalkSpec {
     /// the air, where in truth they could not at all.
     pub grip: f32,
     pub air_grip: f32,
+    /// How fast a slide starts at least, m/s, and what it loses, m/s².
+    pub slide: f32,
+    pub drag: f32,
+    /// The highest edge one can climb, m; 0: none.
+    pub climb: f32,
     /// Gravity on people, over that on things: jumps feel floaty at 1.
     pub weight: f32,
     /// How hard somebody can shove, N.
@@ -49,7 +54,7 @@ pub struct WalkSpec {
 
 impl Default for WalkSpec {
     fn default() -> Self {
-        Self { pace: 3.9, run: 6.6, crouch: 1.9, jump: 5.0, grip: 48.0, air_grip: 10.0, weight: 1.35, shove: 650.0 }
+        Self { pace: 3.9, run: 6.6, crouch: 1.9, jump: 5.0, grip: 34.0, air_grip: 10.0, slide: 7.8, drag: 6.5, climb: 1.65, weight: 1.35, shove: 650.0 }
     }
 }
 
@@ -143,14 +148,15 @@ pub struct ControlSpec {
     pub rumble: f32,
     /// The picture's angle from top to bottom, degrees.
     pub fov: f32,
-    /// How much hits and blasts shake the view.
+    /// How much hits and blasts shake the view, and steps move it.
     pub shake: f32,
+    pub bob: f32,
     pub volume: f32,
 }
 
 impl Default for ControlSpec {
     fn default() -> Self {
-        Self { mouse: 1.0, keys: 1.0, pad: 1.0, help: 0.8, rumble: 1.0, fov: 60.0, shake: 1.0, volume: 0.7 }
+        Self { mouse: 1.0, keys: 1.0, pad: 1.0, help: 0.8, rumble: 1.0, fov: 60.0, shake: 1.0, bob: 1.0, volume: 0.7 }
     }
 }
 
@@ -335,6 +341,9 @@ fn show(mut contexts: bevy_egui::EguiContexts, mut panel: ResMut<Panel>, mut tun
                 slider(ui, &mut w.run, 2.0..=20.0, "run (m/s)");
                 slider(ui, &mut w.crouch, 0.5..=5.0, "crouched (m/s)");
                 slider(ui, &mut w.jump, 1.0..=15.0, "jump (m/s)");
+                slider(ui, &mut w.climb, 0.0..=3.0, "climbs up to (m)");
+                slider(ui, &mut w.slide, 3.0..=15.0, "slide (m/s)");
+                slider(ui, &mut w.drag, 1.0..=20.0, "a slide loses (m/s²)");
                 slider(ui, &mut w.grip, 5.0..=200.0, "grip (m/s²)");
                 slider(ui, &mut w.air_grip, 0.0..=100.0, "grip in the air (m/s²)");
                 slider(ui, &mut w.weight, 0.2..=3.0, "gravity on people ×");
@@ -349,6 +358,7 @@ fn show(mut contexts: bevy_egui::EguiContexts, mut panel: ResMut<Panel>, mut tun
                 slider(ui, &mut c.rumble, 0.0..=2.0, "rumble");
                 slider(ui, &mut c.fov, 40.0..=100.0, "field of view (°)");
                 slider(ui, &mut c.shake, 0.0..=2.0, "shaking");
+                slider(ui, &mut c.bob, 0.0..=2.0, "bobbing with the steps");
                 slider(ui, &mut c.volume, 0.0..=1.5, "volume (M mutes)");
             });
         });

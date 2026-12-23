@@ -7,19 +7,22 @@
 //!   in that level, 0 in the yard.
 //! - `BUMM_KEYS=1+2:KeyW,3:Mouse1,4:Digit3` presses keys by itself: from
 //!   which second on, for how long, which.
+//! - `BUMM_STEP=0.033`: with a picture ahead, every frame takes this long,
+//!   however long it really took: for looking at movements.
 //! - `BUMM_BENCH=10` prints frame times over that many seconds and quits.
 //! - `BUMM_SIZE=1920x1080`, `BUMM_QUALITY=low|medium|high`,
 //!   `BUMM_MOOD=afternoon|sunset|overcast|night`, `BUMM_SOUND=off`.
 //!
 //! Such runs drop what real hands do meanwhile, and are silent.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use bevy::{
     ecs::message::Messages,
     input::{InputSystems, keyboard::KeyboardInput, mouse::{MouseButtonInput, MouseMotion, MouseWheel}},
     prelude::*,
     render::view::screenshot::{Screenshot, save_to_disk},
+    time::{TimeSystems, TimeUpdateStrategy},
 };
 
 /// Chance, the same every run.
@@ -92,6 +95,13 @@ impl Plugin for ToolsPlugin {
         if let Ok(path) = std::env::var("BUMM_SHOT") {
             let at = std::env::var("BUMM_SHOT_AT").unwrap_or("3".into()).split(',').filter_map(|s| s.trim().parse().ok()).collect();
             app.insert_resource(Shots { path, at, taken: 0 }).add_systems(Update, shoot);
+            if let Some([step]) = floats::<1>("BUMM_STEP") {
+                app.add_systems(First, (move |time: Res<Time<Virtual>>, shots: Res<Shots>, mut how: ResMut<TimeUpdateStrategy>| {
+                    // Until shortly before the first one it may hurry.
+                    let soon = shots.at.first().is_none_or(|at| time.elapsed_secs() > at - 0.4);
+                    *how = TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(if soon { step } else { 0.24 }));
+                }).before(TimeSystems));
+            }
         }
         if let Some([seconds]) = floats::<1>("BUMM_BENCH") {
             app.insert_resource(Bench { seconds, frames: Vec::new(), busy: Vec::new(), began: Instant::now(), steps: 0, stepped: 0.0, step: Instant::now() })

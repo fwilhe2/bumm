@@ -1,6 +1,6 @@
 //! Anybody on two feet: the player and the opponents alike. A capsule that
-//! goes where it wants to ([`Walker::wish`]), slides along walls, climbs
-//! steps, and shoves what is in the way as hard as a person can, not
+//! goes where it wants to ([`Walker::wish`]), glides along walls, climbs
+//! steps, ledges too if it may, and shoves what is in the way as hard as a person can, not
 //! harder: a crate slides, a block of concrete does not.
 
 use avian3d::prelude::*;
@@ -35,11 +35,37 @@ pub struct Walker {
     pub radius: f32,
     /// How fast it hit the ground in this step, m/s.
     pub landed: f32,
-    /// How far it has walked, m: for footsteps and the swing of a gun.
-    pub strode: f32,
+    /// How many steps it has taken: at every whole one a foot comes down,
+    /// and head, hands and ears go by that.
+    pub paces: f32,
     /// What it carries, to walk through.
     pub ignore: Option<Entity>,
+    /// Asked for by whoever steers: out of a run, down and on.
+    pub slide: bool,
+    /// Seconds into a slide.
+    pub sliding: Option<f32>,
+    /// The highest edge it can pull itself up on, m, and how high up in the
+    /// world that can bring it.
+    pub reach: (f32, f32),
+    pub climb: Option<Climb>,
+    /// Seconds a jump asked for is still wanted, and since it stood; and
+    /// whether that was a jump.
+    asked: f32,
+    aloft: f32,
+    leapt: bool,
     shoves: Vec<Shove>,
+}
+
+/// On the way up on something, hands first.
+#[derive(Clone, Copy, Debug)]
+pub struct Climb {
+    from: Vec3,
+    to: Vec3,
+    /// How far along, 0 to 1, and how long all of it takes, s.
+    pub done: f32,
+    long: f32,
+    /// The way it goes on from there.
+    then: Vec3,
 }
 
 #[derive(Debug)]
@@ -63,8 +89,15 @@ impl Walker {
             tall: (stand, crouched),
             radius,
             landed: 0.0,
-            strode: 0.0,
+            paces: 0.0,
             ignore: None,
+            slide: false,
+            sliding: None,
+            reach: (0.0, 0.0),
+            climb: None,
+            asked: 0.0,
+            aloft: 0.0,
+            leapt: false,
             shoves: Vec::new(),
         }
     }
@@ -103,6 +136,9 @@ fn around(entity: Entity, walker: &Walker) -> SpatialQueryFilter {
 /// Down on the knees and up again, if there is room to.
 fn stoop(mut commands: Commands, time: Res<Time>, space: MoveAndSlide, mut walkers: Query<(Entity, &mut Walker, &mut Transform)>) {
     for (entity, mut walker, mut transform) in &mut walkers {
+        if walker.climb.is_some() {
+            continue;
+        }
         let to = if walker.crouch { walker.tall.1 } else { walker.tall.0 };
         let mut change = (to - walker.height).clamp(-4.5 * time.delta_secs(), 3.6 * time.delta_secs());
         if change.abs() < 1e-4 {
@@ -123,6 +159,35 @@ fn stoop(mut commands: Commands, time: Res<Time>, space: MoveAndSlide, mut walke
     }
 }
 
+fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Something ahead with a top one can get up on, and room there.
+fn ledge(space: &MoveAndSlide, walker: &Walker, shape: &Collider, start: Vec3, filter: &SpatialQueryFilter, skin: f32) -> Option<Climb> {
+    let (most, highest) = walker.reach;
+    let way = walker.wish.with_y(0.0).try_normalize().filter(|_| most > STEP)?;
+    let ahead = space.cast_move(shape, start, Quat::IDENTITY, way * 0.45, skin, filter)?;
+    if ahead.normal1.y.abs() > 0.4 || ahead.normal1.dot(way) > -0.5 {
+        return None;
+    }
+    let up = space.cast_move(shape, start, Quat::IDENTITY, Vec3::Y * (most + 0.05), skin, filter).map_or(most + 0.05, |h| h.distance);
+    let over = start + Vec3::Y * up;
+    let on = way * (ahead.distance + walker.radius + 0.18);
+    if space.cast_move(shape, over, Quat::IDENTITY, on, skin, filter).is_some() {
+        return None;
+    }
+    let top = space.cast_move(shape, over + on, Quat::IDENTITY, Vec3::NEG_Y * up, skin, filter)?;
+    let rise = up - top.distance;
+    let to = over + on - Vec3::Y * top.distance;
+    if rise < STEP || top.normal1.y < 0.7 || walker.feet(to).y > highest {
+        return None;
+    }
+    let speed = walker.velocity.with_y(0.0).length().clamp(2.2, 5.0);
+    Some(Climb { from: start, to, done: 0.0, long: 0.20 + 0.24 * rise, then: way * speed })
+}
+
 fn walk(time: Res<Time>, gravity: Res<Gravity>, tuning: Res<Tuning>, space: MoveAndSlide, mut walkers: Query<(Entity, &mut Walker, &mut Transform, &mut LinearVelocity)>) {
     let dt = time.delta_secs();
     if dt <= 0.0 {
@@ -140,15 +205,66 @@ fn walk(time: Res<Time>, gravity: Res<Gravity>, tuning: Res<Tuning>, space: Move
         walker.shoves.clear();
         walker.landed = 0.0;
 
+        // A jump a moment too early or too late is one all the same.
+        walker.asked = if std::mem::take(&mut walker.jump) { 0.13 } else { walker.asked - dt };
+        walker.aloft = if stood { 0.0 } else { walker.aloft + dt };
+        walker.leapt &= !stood;
+        if walker.climb.is_none()
+            && (walker.asked > 0.0 || (walker.leapt && walker.velocity.y < 3.0))
+            && let Some(climb) = ledge(&space, walker, &shape, start, &filter.clone().with_mask([Layer::Static, Layer::Prop]), skin)
+        {
+            (walker.asked, walker.sliding) = (0.0, None);
+            walker.climb = Some(climb);
+        }
+        if let Some(climb) = &mut walker.climb {
+            climb.done = (climb.done + dt / climb.long).min(1.0);
+            let climb = *climb;
+            // Up first, then on.
+            let (up, on) = (smooth(0.0, 0.70, climb.done), smooth(0.30, 1.0, climb.done));
+            let end = climb.from.lerp(climb.to, on).with_y(climb.from.y.lerp(climb.to.y, up));
+            walker.velocity = (end - start) / dt;
+            walker.ground = None;
+            walker.grounded = false;
+            if climb.done >= 1.0 {
+                walker.climb = None;
+                walker.velocity = climb.then;
+                walker.grounded = true;
+                walker.leapt = false;
+            }
+            transform.translation = end;
+            moving.0 = walker.velocity;
+            continue;
+        }
+
         // The legs push toward the pace asked for; in the air there is
         // little to push against.
         let mut flat = walker.velocity.with_y(0.0);
-        let grip = if stood { spec.grip } else { spec.air_grip };
-        flat += (walker.wish.with_y(0.0) - flat).clamp_length_max(grip * dt);
+        if std::mem::take(&mut walker.slide) && stood && flat.length() > 1.0 {
+            flat = flat.normalize() * flat.length().max(spec.slide);
+            walker.sliding = Some(0.0);
+        }
+        let leaps = walker.asked > 0.0 && (stood || (walker.aloft < 0.11 && !walker.leapt));
+        if let Some(t) = &mut walker.sliding {
+            *t += dt;
+            if leaps || !walker.crouch || flat.length() < spec.crouch.max(2.2) || walker.aloft > 0.25 {
+                walker.sliding = None;
+            }
+        }
+        if walker.sliding.is_some() {
+            // On the seat: it can be steered a little, not stopped.
+            let dir = flat.normalize_or_zero();
+            let aside = walker.wish.with_y(0.0);
+            flat += (aside - dir * aside.dot(dir)).clamp_length_max(3.0) * dt;
+            if stood {
+                flat -= dir * (spec.drag * dt).min(flat.length());
+            }
+        } else {
+            let grip = if stood { spec.grip } else { spec.air_grip };
+            flat += (walker.wish.with_y(0.0) - flat).clamp_length_max(grip * dt);
+        }
         let mut up = walker.velocity.y;
-        let leaps = stood && walker.jump;
-        walker.jump = false;
         if leaps {
+            (walker.asked, walker.leapt) = (0.0, true);
             up = spec.jump;
         } else if stood {
             up = 0.0;
@@ -224,7 +340,10 @@ fn walk(time: Res<Time>, gravity: Res<Gravity>, tuning: Res<Tuning>, space: Move
         let kept = went.with_y(0.0).clamp_length_max(flat.length());
         walker.velocity = Vec3::new(kept.x, up, kept.z);
         if walker.grounded {
-            walker.strode += kept.length() * dt;
+            // The faster, the longer.
+            if walker.sliding.is_none() {
+                walker.paces += kept.length() * dt / (0.47 + 0.277 * kept.length()).max(0.8);
+            }
         }
         walker.shoves = shoves;
         transform.translation = end;

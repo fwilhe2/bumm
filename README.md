@@ -17,8 +17,12 @@ and sound is worked out by the code.
 - **Things**: crates, drums, petrol, gas bottles that fly off when holed,
   cinder block walls, glass, melons, tyres. Carry them by hand, or use the
   *lifter* to pull, hold and throw them.
-- **Opponents** who guard an outpost, hear shots, call each other, shoot with
-  the same bullets and fall as ragdolls.
+- **Opponents** who guard an outpost, hear shots, call each other and shoot
+  with the same bullets. Every step they take is worked out, not played back:
+  feet stay where they are put, the gun comes up when there is somebody to aim
+  at, and shot, they fall out of whatever they were doing.
+- **Moving**: run, slide, climb over cover. How much the view
+  bobs is a number in the panel.
 
 ## Run
 
@@ -39,8 +43,8 @@ up and down choose a level or the yard, Enter, a click or A starts.
 | fire | left button | F, Enter | RT |
 | aim | right button | Q (stays), right Shift | LT |
 | run | left Shift | left Shift | L3 |
-| jump | Space | Space | A |
-| crouch | Ctrl, C | C (stays) | B, R3 |
+| jump, climb what is chest high | Space | Space | A |
+| crouch; out of a run: slide | Ctrl, C | C (stays) | B, R3 |
 | reload | R | R | X |
 | grenade | G | G | LB |
 | take, put down, press | E | E | RB |
@@ -65,10 +69,12 @@ has a number for that too.
 | `src/lift.rs` | hands and lifter |
 | `src/foes.rs` | opponents: `see`, `act`, `suffer`, `fall` |
 | `src/levels.rs` | the levels: maps of letters, see below |
+| `src/scenery.rs` | what is only to be looked at: shade, pipes, grass, the land beyond the walls |
 | `src/mission.rs` | flags, doors, switches, zones, going from place to place |
 | `src/items.rs` | what can be taken by walking over it |
 | `src/yard.rs` | what stands where in the yard |
-| `src/sculpt.rs`, `src/figure.rs` | clay that people and gloves are made of (after [tod](https://github.com/fwilhe2/tod)), and the soldier |
+| `src/sculpt.rs`, `src/figure.rs` | clay that people and gloves are made of (after [tod](https://github.com/fwilhe2/tod)), and the soldier: `pose` says where every part is |
+| `src/walker.rs`, `src/player.rs` | walking, sliding, climbing; the eyes |
 | `src/harm.rs` | layers, surfaces, blasts, knocks |
 | `src/armoury.rs`, `src/viewmodel.rs` | the guns' looks and movement |
 | `src/effects.rs`, `src/sound.rs`, `src/hud.rs` | what one sees and hears |
@@ -80,13 +86,13 @@ guards or of targets raises one, and doors, guards and objectives wait for it.
 `cargo test` checks that each level can be finished, and walks through it.
 
 The simulation runs without a window; `cargo test` uses that. For looking at
-the game unattended (`BUMM_SHOT`, `BUMM_LEVEL`, `BUMM_KEYS`, `BUMM_POSE`, `BUMM_BENCH`…) see
+the game unattended (`BUMM_SHOT`, `BUMM_LEVEL`, `BUMM_KEYS`, `BUMM_POSE`, `BUMM_STEP`, `BUMM_BENCH`…) see
 the top of `src/tools.rs`.
 
 ## Not there yet
 
 Opponents find their way with feelers only and get stuck behind big things;
-they do not look for cover. Ragdolls have no knees or elbows.
+they do not look for cover, and cannot climb.
 
 ## License
 
