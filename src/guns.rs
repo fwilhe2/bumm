@@ -247,6 +247,11 @@ pub const STOW: f32 = 0.22;
 pub struct Arsenal {
     /// Rounds in each gun, the one in the chamber among them.
     pub loaded: [u32; 4],
+    /// Rounds beside those; None: they never run out.
+    pub reserve: [Option<u32>; 4],
+    /// Which slots there is something in.
+    pub has: [bool; SLOTS],
+    pub grenades: Option<u32>,
     pub held: usize,
     pub doing: Doing,
     /// 0 at the hip, 1 with the sights at the eye.
@@ -266,11 +271,48 @@ pub struct Arsenal {
 
 impl Default for Arsenal {
     fn default() -> Self {
-        Self { loaded: GunSpec::all().map(|g| g.magazine), held: CARBINE, doing: Doing::Draw(0.0), aimed: 0.0, cool: 0.0, heat: 0.0, scatter: 1.0, arm: 0.0, shots: 0, dry: false }
+        Self { loaded: GunSpec::all().map(|g| g.magazine), reserve: [None; 4], has: [true; SLOTS], grenades: None, held: CARBINE, doing: Doing::Draw(0.0), aimed: 0.0, cool: 0.0, heat: 0.0, scatter: 1.0, arm: 0.0, shots: 0, dry: false }
     }
 }
 
 impl Arsenal {
+    /// Only these guns, loaded, with so many rounds beside; the last one in
+    /// hand. The pistol never runs out, so nobody is ever left with nothing.
+    pub fn carrying(arms: &[(usize, u32)]) -> Self {
+        let mut all = Self { loaded: [0; 4], reserve: [None, Some(0), Some(0), Some(0)], has: [false; SLOTS], grenades: Some(0), ..Self::default() };
+        for &(slot, rounds) in arms {
+            all.has[slot] = true;
+            all.held = slot;
+            if let Some(gun) = GunSpec::all().get(slot) {
+                all.loaded[slot] = gun.magazine;
+                all.reserve[slot] = all.reserve[slot].map(|_| rounds);
+            }
+        }
+        all
+    }
+
+    /// The same guns and rounds, but in hands that do nothing yet.
+    pub fn afresh(&self) -> Self {
+        Self { loaded: self.loaded, reserve: self.reserve, has: self.has, grenades: self.grenades, held: self.held, ..Self::default() }
+    }
+
+    /// More rounds, up to a limit; false if there is no use for them.
+    pub fn stock(&mut self, slot: usize, rounds: u32) -> bool {
+        const MOST: [u32; 4] = [0, 180, 42, 30];
+        match &mut self.reserve[slot] {
+            Some(there) if *there < MOST[slot] => {
+                *there = (*there + rounds).min(MOST[slot]);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Changes to what is in this slot.
+    pub fn take_up(&mut self, slot: usize) {
+        self.doing = Doing::Stow(0.0, slot);
+    }
+
     pub fn spec<'a>(&self, tuning: &'a Tuning) -> Option<&'a GunSpec> {
         tuning.guns.get(self.held)
     }
@@ -338,7 +380,11 @@ fn handle(
         }
 
         // Another gun.
-        let next = intent.choose.or((intent.cycle != 0).then(|| (arsenal.held as i32 + intent.cycle).rem_euclid(SLOTS as i32) as usize));
+        let next = intent.choose.filter(|slot| arsenal.has[*slot]).or_else(|| {
+            // On to the next slot that is not empty.
+            let on = |k: i32| (arsenal.held as i32 + intent.cycle + k * intent.cycle.signum()).rem_euclid(SLOTS as i32) as usize;
+            (intent.cycle != 0).then(|| (0..SLOTS as i32).map(on).find(|slot| arsenal.has[*slot])).flatten()
+        });
         if let Some(next) = next {
             let already = match arsenal.doing {
                 Doing::Stow(_, to) => to,
@@ -415,19 +461,21 @@ fn handle(
         // A new magazine: when asked for, or when there is nothing left.
         let empty = arsenal.loaded[held] == 0;
         let asked = intent.reload || (empty && (intent.pulled || intent.trigger));
-        if asked && arsenal.doing == Doing::Ready && arsenal.loaded[held] < full && arsenal.cool <= 0.15 {
+        if asked && arsenal.doing == Doing::Ready && arsenal.loaded[held] < full && arsenal.reserve[held] != Some(0) && arsenal.cool <= 0.15 {
             arsenal.doing = Doing::Reload(0.0, if empty { spec.reload_empty } else { spec.reload });
         }
         step(arsenal, dt, &mut plays);
         if let Doing::Reload(t, total) = arsenal.doing
             && t >= total
         {
+            // One in the chamber stays there.
+            let to = if spec.by_shell { arsenal.loaded[held] + 1 } else { spec.magazine + (arsenal.loaded[held] > 0) as u32 };
+            let more = to.saturating_sub(arsenal.loaded[held]).min(arsenal.reserve[held].unwrap_or(u32::MAX));
+            arsenal.loaded[held] += more;
+            arsenal.reserve[held] = arsenal.reserve[held].map(|r| r - more);
             if spec.by_shell {
-                arsenal.loaded[held] += 1;
-                arsenal.doing = if arsenal.loaded[held] < full { Doing::Reload(0.0, spec.reload) } else { Doing::Ready };
+                arsenal.doing = if arsenal.loaded[held] < full && arsenal.reserve[held] != Some(0) { Doing::Reload(0.0, spec.reload) } else { Doing::Ready };
             } else {
-                // One in the chamber stays there.
-                arsenal.loaded[held] = spec.magazine + (arsenal.loaded[held] > 0) as u32;
                 arsenal.doing = Doing::Ready;
             }
         }
@@ -489,7 +537,8 @@ fn step(arsenal: &mut Arsenal, dt: f32, plays: &mut MessageWriter<Play>) {
 fn throw(mut commands: Commands, time: Res<Time>, mut players: Query<(Entity, &Player, &Intent, &Walker, &Transform, &mut Arsenal)>, mut plays: MessageWriter<Play>) {
     for (entity, player, intent, walker, transform, mut arsenal) in &mut players {
         arsenal.arm = (arsenal.arm - time.delta_secs()).max(0.0);
-        if intent.grenade && arsenal.arm <= 0.0 && player.dead.is_none() {
+        if intent.grenade && arsenal.arm <= 0.0 && player.dead.is_none() && arsenal.grenades != Some(0) {
+            arsenal.grenades = arsenal.grenades.map(|g| g - 1);
             arsenal.arm = 0.9;
             let aim = player.aim();
             let from = player.eye(walker, transform.translation) + aim * Vec3::new(-0.22, -0.12, -0.45);

@@ -3,12 +3,13 @@
 //! - `BUMM_SHOT=out.png` saves a picture and quits; `BUMM_SHOT_AT=3,8.5`:
 //!   when, in the game's own seconds (then out.png, out-2.png and so on).
 //! - `BUMM_POSE=x,y,z,yaw,pitch` puts the camera there, away from the
-//!   player; `BUMM_START=x,z,yaw,pitch` the player.
+//!   player; `BUMM_START=x,z,yaw,pitch` the player; `BUMM_LEVEL=1` starts
+//!   in that level, 0 in the yard.
 //! - `BUMM_KEYS=1+2:KeyW,3:Mouse1,4:Digit3` presses keys by itself: from
 //!   which second on, for how long, which.
 //! - `BUMM_BENCH=10` prints frame times over that many seconds and quits.
 //! - `BUMM_SIZE=1920x1080`, `BUMM_QUALITY=low|medium|high`,
-//!   `BUMM_MOOD=afternoon|sunset|overcast`, `BUMM_SOUND=off`.
+//!   `BUMM_MOOD=afternoon|sunset|overcast|night`, `BUMM_SOUND=off`.
 //!
 //! Such runs drop what real hands do meanwhile, and are silent.
 

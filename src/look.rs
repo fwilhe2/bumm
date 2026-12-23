@@ -5,7 +5,7 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use bevy::{light::NotShadowCaster, math::Affine2, prelude::*};
+use bevy::{camera::visibility::VisibilityRange, light::NotShadowCaster, math::Affine2, prelude::*};
 
 use crate::{
     shapes::Shape,
@@ -91,6 +91,13 @@ impl Drawn {
     }
 }
 
+/// What is drawn in its place from further away than [`FAR`].
+#[derive(Component, Clone)]
+pub struct Faraway(pub Arc<Model>);
+
+/// m: closer, one sees the pouches.
+const FAR: f32 = 14.0;
+
 /// Casts no shadow: what is held right before the eye.
 #[derive(Component)]
 pub struct NoShadow;
@@ -110,9 +117,14 @@ impl Plugin for LookPlugin {
     }
 }
 
-fn draw(mut commands: Commands, drawn: Query<(Entity, &Drawn, Has<NoShadow>), Changed<Drawn>>, mut cache: ResMut<Cache>, mut meshes: ResMut<Assets<Mesh>>) {
+fn draw(mut commands: Commands, drawn: Query<(Entity, &Drawn, Option<&Faraway>, Has<NoShadow>), Changed<Drawn>>, mut cache: ResMut<Cache>, mut meshes: ResMut<Assets<Mesh>>) {
     let cache = &mut *cache;
-    for (entity, Drawn(model), no_shadow) in &drawn {
+    for (entity, Drawn(near), far, no_shadow) in &drawn {
+        let ranges = match far {
+            None => [Some((near, None)), None],
+            Some(Faraway(far)) => [Some((near, Some(VisibilityRange::abrupt(0.0, FAR)))), Some((far, Some(VisibilityRange::abrupt(FAR, 2000.0))))],
+        };
+        for (model, range) in ranges.into_iter().flatten() {
         let (_, parts) = cache.models.entry(Arc::as_ptr(model) as usize).or_insert_with(|| {
             let parts = model.0.iter().filter(|(_, s)| !s.is_empty()).map(|(f, s)| (*f, meshes.add(s.clone().mesh()))).collect();
             (model.clone(), parts)
@@ -123,8 +135,12 @@ fn draw(mut commands: Commands, drawn: Query<(Entity, &Drawn, Has<NoShadow>), Ch
                 if no_shadow || matches!(finish, Finish::Glass | Finish::Glow) {
                     part.insert(NotShadowCaster);
                 }
+                if let Some(range) = &range {
+                    part.insert(range.clone());
+                }
             }
         });
+        }
     }
     // A model worn by nothing any more goes, or every plank ever splintered
     // would stay.
@@ -224,15 +240,15 @@ fn finish(mut cache: ResMut<Cache>, mut images: ResMut<Assets<Image>>, mut mater
         });
         let cloth = scope.spawn(move || {
             let weave = move |x: usize, y: usize| {
-                let t = std::f32::consts::TAU * 64.0;
-                (f(x) * t).sin() * (f(y) * t).sin() * 0.3 + 0.7 * fbm(f(x) * 6.0, f(y) * 6.0, 6, 4, 13)
+                let t = std::f32::consts::TAU * 85.0;
+                (f(x) * t).sin() * (f(y) * t).sin() * 0.12 + 0.88 * fbm(f(x) * 6.0, f(y) * 6.0, 6, 4, 13)
             };
             let image = tiling(N, true, |x, y| {
                 // A few blotches: work clothes, or camouflage.
-                let blotch = ((fbm(f(x) * 4.0, f(y) * 4.0, 4, 4, 17) - 0.5) * 14.0).clamp(-1.0, 1.0);
-                grey(0.80 + 0.14 * blotch + 0.10 * (weave(x, y) - 0.4))
+                let blotch = ((fbm(f(x) * 4.0, f(y) * 4.0, 4, 4, 17) - 0.5) * 5.0).clamp(-1.0, 1.0);
+                grey(0.86 + 0.07 * blotch + 0.10 * (weave(x, y) - 0.4))
             });
-            (image, normals(N, 2.5, weave))
+            (image, normals(N, 1.4, weave))
         });
         let polymer = scope.spawn(move || {
             let fine = move |x: usize, y: usize| noise(f(x) * 170.0, f(y) * 170.0, 170, 51);
@@ -272,7 +288,7 @@ fn finish(mut cache: ResMut<Cache>, mut images: ResMut<Assets<Image>>, mut mater
             Finish::Brass => (0.5, 0.24, 1.0, 0.5),
             Finish::Polymer => (0.06, 0.62, 0.0, 0.42),
             Finish::Rubber => (0.5, 0.86, 0.0, 0.3),
-            Finish::Cloth => (0.7, 0.95, 0.0, 0.2),
+            Finish::Cloth => (0.22, 0.95, 0.0, 0.2),
             Finish::Skin => (0.5, 0.58, 0.0, 0.4),
             Finish::Glossy => (0.5, 0.18, 0.0, 0.5),
             Finish::Glass => (1.0, 0.05, 0.0, 0.6),

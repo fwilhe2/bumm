@@ -1,14 +1,15 @@
 //! What is written over the picture: crosshair, rounds, health, hints,
-//! the scope, and the controls while the game is paused.
+//! the scope, what is to be done and where. The menu is in `menu`.
 
 use bevy::prelude::*;
 
 use crate::{
-    controls::{Act, Device, Playing},
+    controls::{Act, Device},
     foes::Foe,
     guns::{Arsenal, Doing, LIFTER},
     harm::Hurt,
     lift::Lifter,
+    mission::{Mission, Offer, Place},
     player::Player,
     props::Kind,
     tuning::Tuning,
@@ -21,6 +22,7 @@ enum Piece {
     Rounds,
     Hint,
     Shelf,
+    Note,
 }
 
 /// The crosshair's four strokes, by which way they lie.
@@ -36,39 +38,15 @@ struct Red;
 #[derive(Component)]
 struct Scope;
 
+/// Shows where the next thing to do is.
 #[derive(Component)]
-struct Help;
-
-const HELP: &str = "\
-bumm: paused
-
-                 mouse + keys      keys alone         Xbox pad
- walk            W A S D           W A S D            left stick
- look            mouse             arrows             right stick
- fire            left button       F / Enter          RT
- aim             right button      Q (stays)          LT
- run             left Shift        left Shift         L3
- jump / crouch   Space / Ctrl, C   Space / C          A / B, R3
- reload          R                 R                  X
- grenade         G                 G                  LB
- take / drop     E                 E                  RB
- next gun        wheel, 1-5        1-5, X             Y, D-pad left/right
- put a thing     B                 B                  D-pad up
- which thing     V                 V                  D-pad down
- slow motion     T                 T                  Back
- pause           Esc               Esc                Start
-
- 5 is the lifter: aim pulls and holds, fire throws.
- F1 numbers to play with   F5 put everything back   F11 full screen
- O another sky             M no sound
-
- Esc, Enter, a click, A or Start: go on";
+struct Pointer;
 
 pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, build).add_systems(Update, (write, cross, cover));
+        app.add_systems(Startup, build).add_systems(Update, (write, cross, cover, point.after(crate::player::Looking)));
     }
 }
 
@@ -92,33 +70,51 @@ fn build(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
         c.spawn((Mark, Text::new("x"), font(26.0), TextColor(Color::NONE), Node { position_type: PositionType::Absolute, ..default() }));
     });
     let corner = |piece: Piece, node: Node, size: f32| (piece, Text::default(), font(size), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.9)), TextShadow::default(), Node { position_type: PositionType::Absolute, ..node });
-    commands.spawn(corner(Piece::Health, Node { left: px(24), bottom: px(20), ..default() }, 26.0));
-    commands.spawn(corner(Piece::Rounds, Node { right: px(24), bottom: px(20), ..default() }, 26.0));
+    commands.spawn(corner(Piece::Health, Node { left: px(24), bottom: px(20), ..default() }, 21.0));
+    commands.spawn(corner(Piece::Rounds, Node { right: px(24), bottom: px(20), ..default() }, 21.0));
     commands.spawn(corner(Piece::Shelf, Node { left: px(24), top: px(18), ..default() }, 14.0));
     commands.spawn(full()).with_child(corner(Piece::Hint, Node { top: percent(62), ..default() }, 17.0));
-    commands.spawn((Help, full(), GlobalZIndex(5), BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.72)), Visibility::Hidden)).with_child((Text::new(HELP), font(16.0)));
+    commands.spawn(full()).with_child(corner(Piece::Note, Node { top: percent(24), ..default() }, 20.0));
+    commands.spawn((Pointer, Text::default(), font(15.0), TextColor(Color::srgba(1.0, 0.85, 0.35, 0.9)), TextShadow::default(), Visibility::Hidden, Node { position_type: PositionType::Absolute, ..default() }));
 }
 
-fn write(player: Single<(&Player, &Arsenal, &Lifter)>, device: Res<Device>, tuning: Res<Tuning>, chosen: Res<Chosen>, time: Res<Time<Virtual>>, kinds: Query<&Kind>, mut texts: Query<(&Piece, &mut Text)>) {
+fn write(player: Single<(&Player, &Arsenal, &Lifter)>, device: Res<Device>, tuning: Res<Tuning>, chosen: Res<Chosen>, place: Res<Place>, mission: Res<Mission>, time: Res<Time<Virtual>>, kinds: Query<&Kind>, mut texts: Query<(&Piece, &mut Text)>) {
     let (player, arsenal, lifter) = *player;
     for (piece, mut text) in &mut texts {
         let new = match piece {
-            Piece::Health => format!("{:.0}", player.health.max(0.0)),
+            Piece::Health if player.armour >= 1.0 => format!("{:.0}  armour {:.0}", player.health.max(0.0).ceil(), player.armour),
+            Piece::Health => format!("{:.0}", player.health.max(0.0).ceil()),
             Piece::Rounds => match arsenal.spec(&tuning) {
-                Some(gun) => format!("{}  {} / {}", gun.name, arsenal.loaded[arsenal.held], gun.magazine),
+                Some(gun) => {
+                    let beside = arsenal.reserve[arsenal.held].map_or(gun.magazine, |r| r);
+                    let grenades = arsenal.grenades.map_or(String::new(), |g| format!("\ngrenades  {g}"));
+                    format!("{}  {} / {beside}{grenades}", gun.name, arsenal.loaded[arsenal.held])
+                }
                 None => "Lifter".into(),
             },
+            Piece::Note => if mission.note.1 > 0.0 { mission.note.0.clone() } else { String::new() },
+            Piece::Shelf if place.0 != 0 => {
+                let what = mission.step().map_or("", |s| s.0);
+                let left = if mission.left > 1 && mission.step().is_some_and(|s| s.1 != crate::mission::EXIT) { format!("  ({} left)", mission.left) } else { String::new() };
+                format!("{what}{left}{}", if time.relative_speed() < 0.99 { "\nslow motion" } else { "" })
+            }
             Piece::Shelf => format!("put down: {}{}", chosen.name(), if time.relative_speed() < 0.99 { "\nslow motion" } else { "" }),
             Piece::Hint => {
                 let name = |e| kinds.get(e).map_or("it", |k| k.name());
                 if player.dead.is_some() {
                     "down".into()
+                } else if let Some(Offer::Press(what)) = mission.offer {
+                    format!("{}: {what}", device.button(Act::Grab))
+                } else if let Some(Offer::Locked(flag)) = mission.offer {
+                    if flag.ends_with("key") { format!("needs the {flag}") } else { "locked, for now".into() }
                 } else if lifter.carries().is_some() {
                     format!("{}: throw    {}: put down", device.button(Act::Fire), device.button(Act::Grab))
                 } else if let Some(e) = lifter.reaching {
                     format!("{}: take {}", device.button(Act::Grab), name(e))
                 } else if arsenal.held == LIFTER {
                     format!("{}: pull and hold    {}: throw", device.button(Act::Aim), device.button(Act::Fire))
+                } else if arsenal.loaded[arsenal.held] == 0 && arsenal.reserve[arsenal.held] == Some(0) {
+                    "no rounds left: take another gun".into()
                 } else if arsenal.loaded[arsenal.held] == 0 && !matches!(arsenal.doing, Doing::Reload(..)) {
                     format!("{}: reload", device.button(Act::Reload))
                 } else {
@@ -161,7 +157,7 @@ fn cross(
     }
 }
 
-fn cover(playing: Res<Playing>, tuning: Res<Tuning>, player: Single<(&Player, &Arsenal)>, mut red: Single<&mut BackgroundColor, With<Red>>, mut scope: Single<&mut Visibility, (With<Scope>, Without<Help>)>, mut help: Single<&mut Visibility, (With<Help>, Without<Scope>)>) {
+fn cover(tuning: Res<Tuning>, player: Single<(&Player, &Arsenal)>, mut red: Single<&mut BackgroundColor, With<Red>>, mut scope: Single<&mut Visibility, With<Scope>>) {
     let (player, arsenal) = *player;
     let hurt = player.hit_from.1 * 0.22 + (1.0 - player.health / 100.0).clamp(0.0, 1.0) * 0.10;
     red.0 = match player.dead {
@@ -170,5 +166,32 @@ fn cover(playing: Res<Playing>, tuning: Res<Tuning>, player: Single<(&Player, &A
     };
     let show = |b: bool| if b { Visibility::Inherited } else { Visibility::Hidden };
     scope.set_if_neq(show(arsenal.scoped(&tuning)));
-    help.set_if_neq(show(!playing.0));
+}
+
+/// The marker over what is to be done next; at the screen's edge if that
+/// is out of sight.
+fn point(mission: Res<Mission>, window: Single<&Window>, camera: Single<(&Transform, &Projection), With<Camera3d>>, pointer: Single<(&mut Node, &mut Text, &mut Visibility), With<Pointer>>) {
+    let (mut node, mut text, mut shown) = pointer.into_inner();
+    let (eye, projection) = *camera;
+    let (Some(to), Projection::Perspective(lens)) = (mission.marker, projection) else {
+        shown.set_if_neq(Visibility::Hidden);
+        return;
+    };
+    shown.set_if_neq(Visibility::Inherited);
+    let local = eye.rotation.inverse() * (to + Vec3::Y * 0.6 - eye.translation);
+    let half = (lens.fov / 2.0).tan();
+    let size = Vec2::new(window.width(), window.height());
+    // 1 is the upper edge; behind the eye it goes to the near side.
+    let mut at = Vec2::new(local.x, local.y) / (local.z.abs().max(0.1) * half);
+    let edge = Vec2::new(size.x / size.y - 0.22, 0.84);
+    if local.z > 0.0 {
+        at = Vec2::new(if local.x < 0.0 { -edge.x } else { edge.x }, at.y);
+    }
+    let at = at.clamp(-edge, edge);
+    let far = format!("◆ {:.0} m", local.length());
+    if text.0 != far {
+        text.0 = far;
+    }
+    node.left = px(size.x / 2.0 + at.x * size.y / 2.0 - 6.0);
+    node.top = px(size.y / 2.0 - at.y * size.y / 2.0 - 10.0);
 }

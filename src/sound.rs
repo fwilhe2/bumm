@@ -39,6 +39,10 @@ pub enum Sound {
     Blast,
     Crack,
     Radio,
+    /// Something taken, a door, something done.
+    Take,
+    Door,
+    Chime,
 }
 
 /// Asks for a sound; `at`: where in the world, or at the ear.
@@ -240,6 +244,20 @@ fn synthesise(sound: Sound) -> Vec<f32> {
             ring(&mut o, 0.03, 0.05, 1250.0, 1.0, 0.2);
             ring(&mut o, 0.12, 0.05, 950.0, 1.0, 0.2);
         }
+        Sound::Take => {
+            ring(&mut o, 0.0, 0.05, 620.0, 1.0, 0.35);
+            ring(&mut o, 0.06, 0.07, 930.0, 1.0, 0.35);
+        }
+        Sound::Door => {
+            hiss(&mut o, d, 0.0, 0.16, 2600.0, 700.0, 1.2);
+            ring(&mut o, 0.0, 0.05, 130.0, 0.7, 0.7);
+            ring(&mut o, 0.72, 0.03, 210.0, 0.7, 0.6);
+        }
+        Sound::Chime => {
+            for (hz, t) in [(523.0, 0.0), (659.0, 0.11), (784.0, 0.22)] {
+                ring(&mut o, t, 0.16, hz, 1.0, 0.28);
+            }
+        }
     }
     // Loud parts bend instead of breaking.
     o.iter_mut().for_each(|s| *s = s.tanh());
@@ -314,7 +332,7 @@ mod tests {
 
     #[test]
     fn sounds_are_sound() {
-        for sound in [Sound::Shot(PISTOL), Sound::Shot(RIFLE), Sound::Blast, Sound::Knock(Surface::Steel), Sound::Break(Surface::Glass), Sound::Step(Surface::Dirt), Sound::Hum] {
+        for sound in [Sound::Shot(PISTOL), Sound::Shot(RIFLE), Sound::Blast, Sound::Knock(Surface::Steel), Sound::Break(Surface::Glass), Sound::Step(Surface::Dirt), Sound::Hum, Sound::Take, Sound::Door, Sound::Chime] {
             let clip = synthesise(sound);
             assert!(clip.iter().all(|s| s.is_finite() && s.abs() <= 1.0), "{sound:?}");
             assert!(clip.iter().any(|s| s.abs() > 0.1), "{sound:?} is silent");

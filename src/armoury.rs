@@ -16,6 +16,7 @@ use bevy::prelude::*;
 use crate::{
     guns::{CARBINE, LIFTER, PISTOL, RIFLE, SHOTGUN, SLOTS},
     look::{Finish, Model},
+    sculpt::Clay,
     shapes::{Shape, between, srgb},
 };
 
@@ -76,14 +77,7 @@ pub fn whole(slot: usize) -> Arc<Model> {
                 let mut model = Model::default();
                 for (_, pivot, part) in &build(slot).bones {
                     for (finish, shape) in &part.0 {
-                        let into = model.of(*finish);
-                        let first = into.positions.len() as u32;
-                        into.positions.extend(shape.positions.iter().map(|p| (Vec3::from_array(*p) + *pivot).to_array()));
-                        into.normals.extend(&shape.normals);
-                        into.tangents.extend(&shape.tangents);
-                        into.colors.extend(&shape.colors);
-                        into.uvs.extend(&shape.uvs);
-                        into.indices.extend(shape.indices.iter().map(|i| i + first));
+                        model.of(*finish).append(shape, Transform::from_translation(*pivot));
                     }
                 }
                 Arc::new(model)
@@ -612,46 +606,65 @@ fn lifter() -> Build {
     }
 }
 
+/// How thick the bars are that the hands close round, m.
+pub const GRIP: f32 = 0.0165;
+pub const FORE: f32 = 0.0235;
+
 /// A gloved hand round a bar of this radius that stands along y: the back
 /// of the hand behind it (+z), the right hand's fingers going round its
 /// front from the right. `points`: the forefinger lies along instead.
-pub fn glove(right: bool, radius: f32, points: bool) -> Model {
-    let mut model = Model::default();
+/// Sculpted in cells of `fine` m.
+pub fn glove(right: bool, radius: f32, points: bool, fine: f32) -> Model {
     let m = if right { 1.0 } else { -1.0 };
-    let (cloth, pad) = (srgb(0.20, 0.20, 0.19), srgb(0.10, 0.10, 0.10));
+    let (knit, leather, hard) = (srgb(0.52, 0.47, 0.37), srgb(0.36, 0.30, 0.23), srgb(0.17, 0.17, 0.17));
     let on = |angle: f32, y: f32, out: f32| {
         let a = angle.to_radians();
         Vec3::new(m * a.cos() * out, y, -a.sin() * out)
     };
-    let shape = model.of(Finish::Cloth);
-    for (k, (y, thick)) in [(0.034, 0.0098), (0.012, 0.0102), (-0.010, 0.0098), (-0.030, 0.0086)].into_iter().enumerate() {
-        let out = radius + thick * 0.8;
+    let wrist = wrist(right, radius);
+    let mut c = Clay { color: knit, folds: (0.0007, 0.012), ..default() };
+    // The palm behind the bar, and the hand from there to the wrist.
+    let palm = on(-52.0, 0.002, radius + 0.015);
+    c.tilted(palm, Vec3::new(0.016, 0.043, 0.030), 0.015, 0.0, Quat::from_rotation_y(m * 0.75));
+    c.cone(palm.lerp(wrist, 0.25), wrist, 0.029, 0.026, 0.020);
+    let fingers = [(0.034, 0.0100), (0.0125, 0.0105), (-0.0095, 0.0100), (-0.0300, 0.0088)];
+    for (k, (y, thick)) in fingers.into_iter().enumerate() {
+        let out = radius + thick * 0.82;
+        let knuckle = on(-10.0, y, out + 0.006);
+        // The bones to the knuckles show on the back of the hand.
+        c.color = knit;
+        c.cone(palm.lerp(wrist, 0.35).with_y(y * 0.45), knuckle, 0.0135, thick * 1.12, 0.010);
         if k == 0 && points {
-            let a = on(8.0, y + 0.004, out + 0.003);
-            shape.sausage(a, a + Vec3::new(-m * 0.001, 0.003, -0.042), thick, thick * 0.92, 10, cloth);
-            shape.sausage(a + Vec3::new(-m * 0.001, 0.003, -0.042), a + Vec3::new(-m * 0.012, 0.002, -0.066), thick * 0.92, thick * 0.8, 10, cloth);
+            let (a, b) = (knuckle + Vec3::new(m * 0.001, 0.003, -0.036), knuckle + Vec3::new(-m * 0.009, 0.002, -0.061));
+            c.cone(knuckle, a, thick * 1.1, thick * 0.95, 0.004);
+            c.color = leather;
+            c.cone(a, b, thick * 0.95, thick * 0.80, 0.0015);
             continue;
         }
-        let reach = if k == 3 { 0.88 } else { 1.0 };
-        let joints = [-4.0, 62.0 * reach, 126.0 * reach, 178.0 * reach].map(|a| on(a, y - 0.002 * k as f32, out));
-        for (j, pair) in joints.windows(2).enumerate() {
-            shape.sausage(pair[0], pair[1], thick * (1.0 - 0.06 * j as f32), thick * (0.94 - 0.06 * j as f32), 10, cloth);
-        }
+        let reach = if k == 3 { 0.9 } else { 1.0 };
+        let [a, b, tip] = [58.0, 122.0, 176.0].map(|t| on(t * reach, y - 0.0025, out));
+        c.cone(knuckle, a, thick * 1.1, thick, 0.004);
+        c.color = leather;
+        c.cone(a, b, thick, thick * 0.95, 0.0015);
+        c.cone(b, tip, thick * 0.95, thick * 0.80, 0.0015);
     }
-    // Palm and the back of the hand, the ball of the thumb, the thumb.
-    let palm = on(-38.0, 0.002, radius + 0.016);
-    shape.egg(Transform::from_translation(palm).with_rotation(Quat::from_rotation_y(m * 0.62)), Vec3::new(0.017, 0.046, 0.034), cloth);
-    shape.egg(Transform::from_translation(on(-80.0, 0.018, radius + 0.013)), Vec3::new(0.020, 0.026, 0.017), cloth);
-    let thumb = [on(-95.0, 0.026, radius + 0.012), on(-150.0, 0.036, radius + 0.011), on(-205.0, 0.036, radius + 0.010)];
-    shape.sausage(thumb[0], thumb[1], 0.0125, 0.0112, 10, cloth);
-    shape.sausage(thumb[1], thumb[2], 0.0112, 0.0095, 10, cloth);
-    shape.sausage(palm, wrist(right, radius), 0.026, 0.026, 14, cloth);
-    // Hard knuckles.
-    let hard = model.of(Finish::Polymer);
-    for (y, w) in [(0.030, 0.011), (0.009, 0.011), (-0.013, 0.010)] {
-        hard.egg(Transform::from_translation(on(-12.0, y, radius + 0.022)), Vec3::new(0.007, w, 0.010), pad);
+    // The ball of the thumb, the web, and the thumb round the other side.
+    c.color = leather;
+    let thumb = [on(-88.0, 0.012, radius + 0.014), on(-140.0, 0.032, radius + 0.012), on(-188.0, 0.036, radius + 0.0105), on(-226.0, 0.034, radius + 0.009)];
+    c.cone(palm, thumb[0], 0.019, 0.0175, 0.014);
+    c.cone(thumb[0], thumb[1], 0.0165, 0.0130, 0.010);
+    c.cone(thumb[1], thumb[2], 0.0125, 0.0110, 0.003);
+    c.cone(thumb[2], thumb[3], 0.0110, 0.0090, 0.002);
+    // A strap round the wrist.
+    c.color = hard;
+    let back = (wrist - palm).normalize();
+    c.cone(wrist - back * 0.016, wrist - back * 0.004, 0.0285, 0.0285, 0.002);
+    // Moulded guards over the knuckles.
+    for (k, (y, thick)) in fingers.into_iter().enumerate() {
+        let at = on(-14.0, y, radius + thick * 0.82 + 0.0145);
+        c.egg(at, Vec3::new(0.0075, thick * 0.92, if k == 3 { 0.010 } else { 0.0125 }), 0.0025);
     }
-    model
+    Model::one(Finish::Cloth, c.shape(fine))
 }
 
 /// Where the forearm begins.
@@ -661,11 +674,15 @@ pub fn wrist(right: bool, radius: f32) -> Vec3 {
 
 /// A sleeve along +y, from the wrist to beyond the elbow.
 pub fn sleeve() -> Model {
-    let mut model = Model::default();
-    let cloth = srgb(0.29, 0.30, 0.24);
-    model.of(Finish::Cloth).lathe(Transform::default(), &[(0.0, -0.010), (0.031, -0.006), (0.034, 0.004), (0.033, 0.018), (0.036, 0.030), (0.041, 0.10), (0.047, 0.20), (0.050, 0.30), (0.049, 0.42), (0.0, 0.43)], 18, cloth);
-    model.of(Finish::Polymer).lathe(Transform::default(), &[(0.0345, 0.006), (0.0365, 0.008), (0.0365, 0.020), (0.0345, 0.022)], 18, Vec3::splat(0.02));
-    model
+    let cloth = srgb(0.36, 0.38, 0.28);
+    let mut c = Clay { color: cloth, folds: (0.0042, 0.038), ..default() };
+    c.cone(Vec3::Y * 0.030, Vec3::Y * 0.16, 0.034, 0.045, 0.0);
+    c.cone(Vec3::Y * 0.16, Vec3::Y * 0.42, 0.045, 0.054, 0.02);
+    // The cuff, with its tab.
+    c.color = cloth * 0.7;
+    c.cone(Vec3::Y * 0.006, Vec3::Y * 0.022, 0.0355, 0.0365, 0.003);
+    c.cut(Vec3::Y * -0.10, Vec3::splat(0.098), 0.0, 0.001);
+    Model::one(Finish::Cloth, c.shape(0.0045))
 }
 
 #[cfg(test)]

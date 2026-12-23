@@ -14,6 +14,8 @@ use bevy::{
 };
 
 use crate::{
+    menu::Menu,
+    mission::{Mission, Place, Travel},
     player::Player,
     tuning::{Panel, Tuning},
 };
@@ -89,7 +91,7 @@ impl Device {
     }
 }
 
-/// Whether the game runs; paused, it shows the controls. Escape or Start.
+/// Whether the game runs; paused, it shows the menu. Escape or Start.
 #[derive(Resource)]
 pub struct Playing(pub bool);
 
@@ -110,7 +112,7 @@ impl Plugin for ControlsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Look>()
             .init_resource::<Device>()
-            .insert_resource(Playing(true))
+            .insert_resource(Playing(crate::tools::scripted() || std::env::var_os("BUMM_LEVEL").is_some()))
             .add_systems(PreUpdate, (pause, read, order).chain().after(bevy::input::InputSystems).after(crate::tools::press))
             .add_systems(Update, full_screen);
     }
@@ -124,7 +126,13 @@ fn pause(
     mut time: ResMut<Time<Virtual>>,
     mut cursor: Single<(&mut CursorOptions, &Window)>,
     mut playing: ResMut<Playing>,
+    place: Res<Place>,
+    mission: Res<Mission>,
+    mut menu: ResMut<Menu>,
+    mut travels: MessageWriter<Travel>,
     mut focused: Local<bool>,
+    mut since: Local<f32>,
+    real: Res<Time<Real>>,
 ) {
     if crate::tools::scripted() {
         return;
@@ -135,9 +143,28 @@ fn pause(
     let left = *focused && !cursor.1.focused;
     *focused = cursor.1.focused;
     if playing.0 {
-        playing.0 = !(toggled || left);
+        playing.0 = !(toggled || left || mission.over);
+        if !playing.0 {
+            menu.chosen = if mission.over { place.next() } else { *place };
+            *since = 0.0;
+        }
     } else {
-        playing.0 = toggled || keys.just_pressed(KeyCode::Enter) || pad(GamepadButton::South) || mouse.just_pressed(MouseButton::Left);
+        *since += real.delta_secs();
+        let by = (keys.just_pressed(KeyCode::ArrowDown) || keys.just_pressed(KeyCode::KeyS) || pad(GamepadButton::DPadDown)) as i32 - (keys.just_pressed(KeyCode::ArrowUp) || keys.just_pressed(KeyCode::KeyW) || pad(GamepadButton::DPadUp)) as i32;
+        if by != 0 {
+            menu.step(by);
+        }
+        // Whoever was still shooting when the level ended has not chosen.
+        let chosen = *since > 0.6 && (keys.just_pressed(KeyCode::Enter) || pad(GamepadButton::South) || mouse.just_pressed(MouseButton::Left));
+        let begun = mission.time > 0.0 && !mission.over;
+        if chosen {
+            if menu.chosen != *place || !begun {
+                travels.write(Travel(menu.chosen));
+            }
+            playing.0 = true;
+        } else if toggled && begun {
+            playing.0 = true;
+        }
     }
     if playing.0 == time.is_paused() {
         if playing.0 { time.unpause() } else { time.pause() }

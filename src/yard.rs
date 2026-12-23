@@ -9,6 +9,7 @@ use crate::{
     foes::{self, Post},
     harm::{Layer, Solid, Surface},
     look::{Drawn, Finish, Model},
+    mission::{Place, Scenery, Travel},
     player::Player,
     props::{self, Kind, Loose},
     shapes::{Shape, srgb},
@@ -34,23 +35,28 @@ pub struct YardPlugin;
 
 impl Plugin for YardPlugin {
     fn build(&self, app: &mut App) {
-        app.add_message::<Order>().init_resource::<Chosen>().add_systems(Startup, (build, |mut c: Commands| fill(&mut c))).add_systems(Update, orders);
+        app.add_message::<Order>().init_resource::<Chosen>().add_systems(Update, orders);
     }
 }
 
+/// All of it, for whoever comes here.
+pub fn raise(commands: &mut Commands) {
+    build(commands);
+    fill(commands);
+}
+
 /// Something that stays where it is.
-fn fixed(commands: &mut Commands, at: Transform, size: Vec3, bevel: f32, finish: Finish, color: Vec3, surface: Surface) {
+pub fn fixed(commands: &mut Commands, at: Transform, size: Vec3, bevel: f32, finish: Finish, color: Vec3, surface: Surface) -> Entity {
     let mut shape = Shape::default();
     if bevel > 0.0 {
         shape.block(Transform::IDENTITY, size, bevel, color);
     } else {
         shape.cuboid(Transform::IDENTITY, size, color);
     }
-    commands.spawn((RigidBody::Static, Collider::cuboid(size.x, size.y, size.z), at, Drawn::new(Model::one(finish, shape)), Visibility::default(), Layer::fixed(), Solid::of(surface), Friction::new(0.8)));
+    commands.spawn((RigidBody::Static, Collider::cuboid(size.x, size.y, size.z), at, Drawn::new(Model::one(finish, shape)), Visibility::default(), Layer::fixed(), Solid::of(surface), Friction::new(0.8), Scenery)).id()
 }
 
-fn build(mut commands: Commands) {
-    let c = &mut commands;
+fn build(c: &mut Commands) {
     let at = Transform::from_xyz;
     let turned = |x: f32, y: f32, z: f32, yaw: f32| Transform::from_xyz(x, y, z).with_rotation(Quat::from_rotation_y(yaw));
     let (grey, pale, sand) = (srgb(0.55, 0.54, 0.51), srgb(0.70, 0.66, 0.58), srgb(0.62, 0.53, 0.40));
@@ -102,7 +108,9 @@ fn build(mut commands: Commands) {
     }
     // The house, 10 by 8 m, its door to the south.
     let (hx, hz) = (-2.0, -42.0);
-    let mut wall = |x: f32, y: f32, z: f32, w: f32, h: f32, d: f32| fixed(c, at(hx + x, y, hz + z), Vec3::new(w, h, d), 0.02, Finish::Concrete, pale, Surface::Concrete);
+    let mut wall = |x: f32, y: f32, z: f32, w: f32, h: f32, d: f32| {
+        fixed(c, at(hx + x, y, hz + z), Vec3::new(w, h, d), 0.02, Finish::Concrete, pale, Surface::Concrete);
+    };
     for (y, sill) in [(0.0, false), (3.0, true)] {
         // South: two pieces, and what is over the gap (and under it).
         wall(-3.15, y + 1.4, 4.0, 3.7, 2.8, 0.25);
@@ -134,7 +142,7 @@ fn build(mut commands: Commands) {
 
     // The guards, all at the far end: the start is out of their sight.
     for (x, z) in [(-2.0, -34.0), (12.0, -46.0), (-16.0, -40.0), (-10.0, -52.0), (22.0, -52.0)] {
-        c.spawn((Post { guard: None, vacant: 0.0 }, at(x, 0.0, z)));
+        c.spawn((Post::default(), Scenery, at(x, 0.0, z)));
     }
 }
 
@@ -219,9 +227,14 @@ fn fill(c: &mut Commands) {
     }
 }
 
-fn orders(mut commands: Commands, mut orders: MessageReader<Order>, tuning: Res<Tuning>, space: SpatialQuery, mut time: ResMut<Time<Virtual>>, mut chosen: ResMut<Chosen>, player: Query<(Entity, &Player, &Walker, &Transform)>, loose: Query<Entity, With<Loose>>, mut posts: Query<&mut Post>, mut seed: Local<u32>) {
+fn orders(mut commands: Commands, mut orders: MessageReader<Order>, tuning: Res<Tuning>, space: SpatialQuery, mut time: ResMut<Time<Virtual>>, mut chosen: ResMut<Chosen>, place: Res<Place>, mut travels: MessageWriter<Travel>, player: Query<(Entity, &Player, &Walker, &Transform)>, loose: Query<Entity, With<Loose>>, mut posts: Query<&mut Post>, mut seed: Local<u32>) {
     for order in orders.read() {
         match order {
+            // In a level nothing is conjured up, and all of it starts anew.
+            Order::Place | Order::Next if place.0 != 0 => {}
+            Order::Reset if place.0 != 0 => {
+                travels.write(Travel(*place));
+            }
             Order::Next => chosen.0 = (chosen.0 + 1) % (SHELF.len() + 1),
             Order::SlowMotion => {
                 let speed = if time.relative_speed() < 0.99 { 1.0 } else { tuning.world.slow };

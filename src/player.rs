@@ -17,6 +17,20 @@ use crate::{
 /// Where one starts, looking north (−z) over the yard.
 pub const START: Vec3 = Vec3::new(0.0, 0.0, 20.0);
 
+/// Where one starts again after dying: the place's start, or the last
+/// checkpoint.
+#[derive(Resource, Clone, Copy, Debug)]
+pub struct Begin {
+    pub at: Vec3,
+    pub yaw: f32,
+}
+
+impl Default for Begin {
+    fn default() -> Self {
+        Self { at: START, yaw: 0.0 }
+    }
+}
+
 /// Up and down, further than this the neck does not go, rad.
 const NECK: f32 = 1.5;
 
@@ -32,6 +46,10 @@ pub struct Player {
     /// …and how fast it still climbs.
     pub climb: Vec2,
     pub health: f32,
+    /// Takes the most of each hit until it is used up.
+    pub armour: f32,
+    /// Health comes back by itself up to here.
+    pub mends: f32,
     /// Seconds since the last hit; health comes back after a while.
     pub calm: f32,
     /// Seconds since dying.
@@ -48,11 +66,16 @@ pub struct Player {
 
 impl Default for Player {
     fn default() -> Self {
-        Self { yaw: 0.0, pitch: 0.0, kick: Vec2::ZERO, climb: Vec2::ZERO, health: 100.0, calm: 0.0, dead: None, eye: 1.68, dip: 0.0, steps: 0.0, hit_from: (Vec3::ZERO, 0.0) }
+        Self { yaw: 0.0, pitch: 0.0, kick: Vec2::ZERO, climb: Vec2::ZERO, health: 100.0, armour: 0.0, mends: 100.0, calm: 0.0, dead: None, eye: 1.68, dip: 0.0, steps: 0.0, hit_from: (Vec3::ZERO, 0.0) }
     }
 }
 
 impl Player {
+    /// Alive and well, looking this way.
+    pub fn fresh(yaw: f32, pitch: f32, mends: f32) -> Self {
+        Self { yaw, pitch, mends, ..default() }
+    }
+
     /// Where shots go: the head and what the recoil adds.
     pub fn aim(&self) -> Quat {
         Quat::from_euler(EulerRot::YXZ, self.yaw + self.kick.x, (self.pitch + self.kick.y).clamp(-NECK, NECK), 0.0)
@@ -80,7 +103,7 @@ pub struct PlayerPlugin;
 
 impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(FixedUpdate, (steer.before(Walking), (footsteps, suffer, recover).chain().after(Walking).after(Harming)));
+        app.init_resource::<Begin>().add_systems(FixedUpdate, (steer.before(Walking), (footsteps, suffer, recover).chain().after(Walking).after(Harming)));
         app.add_systems(FixedLast, |mut intents: Query<&mut Intent>| intents.iter_mut().for_each(|mut i| i.spend()));
     }
 }
@@ -183,7 +206,10 @@ fn suffer(mut hurts: MessageReader<Hurt>, tuning: Res<Tuning>, others: Query<&Tr
         if tuning.world.unhurt {
             continue;
         }
-        player.health -= hurt.amount * tuning.world.harm_to_player;
+        let harm = hurt.amount * tuning.world.harm_to_player;
+        let kept = (harm * 0.6).min(player.armour);
+        player.armour -= kept;
+        player.health -= harm - kept;
         player.calm = 0.0;
         let from = hurt.by.and_then(|by| others.get(by).ok()).map_or(hurt.at, |t| t.translation);
         player.hit_from = (from, 1.0);
@@ -197,7 +223,7 @@ fn suffer(mut hurts: MessageReader<Hurt>, tuning: Res<Tuning>, others: Query<&Tr
 }
 
 /// Health comes back when nobody shoots; and so does the player.
-fn recover(time: Res<Time>, mut players: Query<(&mut Player, &mut Walker, &mut Transform, &mut Arsenal)>) {
+fn recover(time: Res<Time>, begin: Res<Begin>, mut players: Query<(&mut Player, &mut Walker, &mut Transform, &mut Arsenal)>) {
     let dt = time.delta_secs();
     for (mut player, mut walker, mut transform, mut arsenal) in &mut players {
         player.calm += dt;
@@ -207,16 +233,17 @@ fn recover(time: Res<Time>, mut players: Query<(&mut Player, &mut Walker, &mut T
             if *since > 3.0 {
                 let height = walker.tall.0;
                 *walker = Walker::new(walker.tall.0, walker.tall.1, walker.radius);
-                transform.translation = START + Vec3::Y * (height / 2.0 + 0.02);
-                *player = Player::default();
-                *arsenal = Arsenal::default();
+                transform.translation = begin.at + Vec3::Y * (height / 2.0 + 0.02);
+                *player = Player::fresh(begin.yaw, 0.0, player.mends);
+                // In a level one keeps what one has left.
+                *arsenal = if arsenal.grenades.is_some() { arsenal.afresh() } else { Arsenal::default() };
             }
-        } else if player.calm > 5.0 {
-            player.health = (player.health + 14.0 * dt).min(100.0);
+        } else if player.calm > 5.0 && player.health < player.mends {
+            player.health = (player.health + 14.0 * dt).min(player.mends);
         }
         // Fallen off the world: back to the start.
         if transform.translation.y < -20.0 {
-            transform.translation = START + Vec3::Y * 1.0;
+            transform.translation = begin.at + Vec3::Y * 1.0;
             walker.velocity = Vec3::ZERO;
         }
     }

@@ -9,7 +9,7 @@
 use bevy::prelude::*;
 
 use crate::{
-    armoury::{self, Bone},
+    armoury::{self, Bone, FORE, GRIP},
     controls::Intent,
     effects::Eject,
     guns::{Arsenal, CARBINE, DRAW, Doing, Fired, LIFTER, PISTOL, RIFLE, SHOTGUN, SLOTS, STOW},
@@ -42,9 +42,6 @@ enum Limb {
     LeftArm,
 }
 
-const GRIP: f32 = 0.0165;
-const FORE: f32 = 0.0235;
-
 /// Where the muzzle of the player's gun really is, in the world.
 #[derive(Resource, Default)]
 pub struct Muzzle(pub Transform);
@@ -69,8 +66,8 @@ fn equip(mut commands: Commands, eyes: Single<Entity, With<Eyes>>) {
         }
     }
     for (limb, model) in [
-        (Limb::RightHand, armoury::glove(true, GRIP, true)),
-        (Limb::LeftHand, armoury::glove(false, FORE, false)),
+        (Limb::RightHand, armoury::glove(true, GRIP, true, 0.0024)),
+        (Limb::LeftHand, armoury::glove(false, FORE, false, 0.0024)),
         (Limb::RightArm, armoury::sleeve()),
         (Limb::LeftArm, armoury::sleeve()),
     ] {

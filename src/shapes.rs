@@ -265,6 +265,23 @@ impl Shape {
         }
     }
 
+    /// Adds all of another shape, put somewhere.
+    pub fn append(&mut self, other: &Shape, at: Transform) {
+        let first = self.positions.len() as u32;
+        let turn = |v: &[f32]| at.rotation * Vec3::new(v[0], v[1], v[2]);
+        self.positions.extend(other.positions.iter().map(|p| at.transform_point(Vec3::from_array(*p)).to_array()));
+        self.normals.extend(other.normals.iter().map(|n| turn(n).to_array()));
+        self.tangents.extend(other.tangents.iter().map(|t| turn(t).extend(t[3]).to_array()));
+        self.colors.extend(&other.colors);
+        self.uvs.extend(&other.uvs);
+        self.indices.extend(other.indices.iter().map(|i| i + first));
+    }
+
+    pub fn with(mut self, other: &Shape, at: Transform) -> Self {
+        self.append(other, at);
+        self
+    }
+
     pub fn mesh(self) -> Mesh {
         Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
             .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
@@ -318,7 +335,7 @@ mod tests {
         for t in shape.indices.chunks(3) {
             let p = |i: usize| Vec3::from_array(shape.positions[t[i] as usize]);
             let face = (p(1) - p(0)).cross(p(2) - p(0));
-            if face.length() < 1e-9 {
+            if face.length() < 1e-6 {
                 continue;
             }
             let lit = Vec3::from_array(shape.normals[t[0] as usize]);

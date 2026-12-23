@@ -1,9 +1,16 @@
 # bumm
 
-A yard to shoot, throw and blow things up in: the foundation of a first
-person shooter, written with [Bevy](https://bevyengine.org) and
-[avian](https://github.com/Jondolf/avian). No levels, no story. There are no
-asset files either: every shape, texture and sound is worked out by the code.
+A small first person shooter, written with [Bevy](https://bevyengine.org) and
+[avian](https://github.com/Jondolf/avian): three levels, and a yard to shoot,
+throw and blow things up in. There are no asset files: every shape, texture
+and sound is worked out by the code.
+
+- **Levels** with things to do: keys and locked doors, switches, fuel to blow
+  up, guards who come when something happens, checkpoints. The marker shows
+  where to go next.
+- **What lies about**: guns, rounds, health, armour, grenades. In the levels
+  rounds run out (only the pistol's don't), and health comes back by itself
+  only up to 35.
 
 - **Guns** with real numbers: pistol, carbine, pump shotgun and scoped bolt
   action. Bullets fly, slow down, drop, go through planks and glance off steel.
@@ -22,7 +29,8 @@ The first build takes long. On Linux Bevy needs a few system libraries, see
 
 ## Controls
 
-All three work at any time, without choosing one.
+All three work at any time, without choosing one. The game starts with a menu:
+up and down choose a level or the yard, Enter, a click or A starts.
 
 | | mouse + keys | keys alone | Xbox pad |
 |---|---|---|---|
@@ -35,15 +43,15 @@ All three work at any time, without choosing one.
 | crouch | Ctrl, C | C (stays) | B, R3 |
 | reload | R | R | X |
 | grenade | G | G | LB |
-| take, put down | E | E | RB |
+| take, put down, press | E | E | RB |
 | next gun | wheel, 1–5 | 1–5, X | Y, D-pad left/right |
-| put a thing down | B | B | D-pad up |
+| put a thing down (yard) | B | B | D-pad up |
 | choose which | V | V | D-pad down |
 | slow motion | T | T | Back |
 | pause, shows this | Esc | Esc | Start |
 
 `F1` opens a panel with the numbers of guns, walking, physics and opponents.
-`F5` puts everything back, `O` changes the sky, `M` mutes, `F11` is full
+`F5` puts everything back, or starts the level again, `O` changes the sky, `M` mutes, `F11` is full
 screen. Without a mouse and with a pad the aim is helped a little; the panel
 has a number for that too.
 
@@ -56,13 +64,23 @@ has a number for that too.
 | `src/props.rs` | the things: add a `Kind`, its `make` and its `shape` |
 | `src/lift.rs` | hands and lifter |
 | `src/foes.rs` | opponents: `see`, `act`, `suffer`, `fall` |
-| `src/yard.rs` | what stands where |
+| `src/levels.rs` | the levels: maps of letters, see below |
+| `src/mission.rs` | flags, doors, switches, zones, going from place to place |
+| `src/items.rs` | what can be taken by walking over it |
+| `src/yard.rs` | what stands where in the yard |
+| `src/sculpt.rs`, `src/figure.rs` | clay that people and gloves are made of (after [tod](https://github.com/fwilhe2/tod)), and the soldier |
 | `src/harm.rs` | layers, surfaces, blasts, knocks |
 | `src/armoury.rs`, `src/viewmodel.rs` | the guns' looks and movement |
 | `src/effects.rs`, `src/sound.rs`, `src/hud.rs` | what one sees and hears |
 
+A level is a map in `src/levels.rs`: a letter is a square of 2 × 2 m, and
+`common` says what each stands for; a level can have letters of its own.
+Things happen by *flags*: a key, a switch, a zone, the last of a group of
+guards or of targets raises one, and doors, guards and objectives wait for it.
+`cargo test` checks that each level can be finished, and walks through it.
+
 The simulation runs without a window; `cargo test` uses that. For looking at
-the game unattended (`BUMM_SHOT`, `BUMM_KEYS`, `BUMM_POSE`, `BUMM_BENCH`…) see
+the game unattended (`BUMM_SHOT`, `BUMM_LEVEL`, `BUMM_KEYS`, `BUMM_POSE`, `BUMM_BENCH`…) see
 the top of `src/tools.rs`.
 
 ## Not there yet

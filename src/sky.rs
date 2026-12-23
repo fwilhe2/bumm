@@ -11,6 +11,7 @@ use bevy::{
     core_pipeline::Skybox,
     light::{CascadeShadowConfigBuilder, EnvironmentMapLight},
     pbr::{DistanceFog, FogFalloff},
+    post_process::{bloom::Bloom, effect_stack::Vignette},
     prelude::*,
     render::{
         render_resource::{Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension},
@@ -31,6 +32,8 @@ pub enum Mood {
     Afternoon,
     Sunset,
     Overcast,
+    /// A moon, and whatever lamps there are.
+    Night,
 }
 
 impl Mood {
@@ -38,7 +41,8 @@ impl Mood {
         match self {
             Mood::Afternoon => Mood::Sunset,
             Mood::Sunset => Mood::Overcast,
-            Mood::Overcast => Mood::Afternoon,
+            Mood::Overcast => Mood::Night,
+            Mood::Night => Mood::Afternoon,
         }
     }
 }
@@ -121,6 +125,22 @@ impl Mood {
                 ground: Vec3::new(0.09, 0.10, 0.08),
                 visibility: 800.0,
             },
+            Mood::Night => Air {
+                sun: Vec3::new(-0.50, 0.62, -0.60).normalize(),
+                lux: 420.0,
+                light: Vec3::new(0.62, 0.78, 1.0),
+                zenith: Vec3::new(0.010, 0.016, 0.034),
+                middle: Vec3::new(0.018, 0.027, 0.052),
+                haze: Vec3::new(0.032, 0.042, 0.066),
+                haze_sun: Vec3::new(0.050, 0.064, 0.092),
+                glow: Vec3::new(0.30, 0.38, 0.50),
+                disc: 0.0,
+                cloud_lit: Vec3::new(0.105, 0.130, 0.175),
+                cloud_dark: Vec3::new(0.014, 0.018, 0.030),
+                clear: 0.46,
+                ground: Vec3::new(0.010, 0.011, 0.013),
+                visibility: 260.0,
+            },
         }
     }
 }
@@ -133,6 +153,7 @@ impl Plugin for SkyPlugin {
         app.insert_resource(GlobalAmbientLight { brightness: 0.0, ..default() }).insert_resource(match std::env::var("BUMM_MOOD").as_deref() {
                 Ok("sunset") => Mood::Sunset,
                 Ok("overcast") => Mood::Overcast,
+                Ok("night") => Mood::Night,
                 _ => Mood::Afternoon,
             })
             .add_systems(Startup, light)
@@ -177,7 +198,7 @@ fn hang(
     }
     for camera in &cameras {
         commands.entity(camera).insert((
-            Hdr,
+            (Hdr, Bloom { intensity: look("bloom", 0.14), ..Bloom::NATURAL }, Vignette { intensity: look("vignette", 0.45), ..default() }),
             Skybox { image: Some(sky.clone()), brightness: UNIT, ..default() },
             EnvironmentMapLight { diffuse_map: diffuse.clone(), specular_map: specular.clone(), intensity: UNIT * look("ambient", 1.0), ..default() },
             DistanceFog {

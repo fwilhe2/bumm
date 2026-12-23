@@ -2,7 +2,7 @@
 //! and shoot at the player with the same carbine and the same bullets.
 //! Shot, they fall as a ragdoll of six bodies on joints.
 
-use std::{f32::consts::PI, sync::{Arc, OnceLock}};
+use std::f32::consts::PI;
 
 use avian3d::prelude::*;
 use bevy::prelude::*;
@@ -10,11 +10,13 @@ use bevy::prelude::*;
 use crate::{
     ballistics::Bullets,
     guns::{CARBINE, Fired, Shooting},
+    figure::{self, ANKLE, Part, SHIN, THIGH, part},
     harm::{Harming, How, Hurt, Layer, Noise, Solid, Surface},
-    look::{Drawn, Finish, Model},
+    items,
+    look::Drawn,
+    mission::Mission,
     player::Player,
     props::Loose,
-    shapes::srgb,
     sound::{Play, Sound},
     tools::Dice,
     tuning::Tuning,
@@ -27,12 +29,27 @@ pub struct Post {
     /// Who does, and for how long nobody has.
     pub guard: Option<Entity>,
     pub vacant: f32,
+    /// How far from here they go at most, m.
+    pub leash: f32,
+    /// Nobody comes before this flag is up.
+    pub waits: Option<&'static str>,
+    /// Only one ever comes, who leaves something behind; and whether that
+    /// has happened.
+    pub once: bool,
+    pub fallen: bool,
+}
+
+impl Default for Post {
+    fn default() -> Self {
+        Self { guard: None, vacant: 0.0, leash: f32::MAX, waits: None, once: false, fallen: false }
+    }
 }
 
 #[derive(Component)]
 pub struct Foe {
     pub health: f32,
     post: Vec3,
+    leash: f32,
     yaw: f32,
     /// How sure they are of having seen the player, 0 to 1.
     pub notice: f32,
@@ -54,10 +71,19 @@ pub struct Foe {
 
 /// A part that bullets hit, and how much worse that is than the chest.
 #[derive(Component)]
-struct Zone(f32);
+struct Zone {
+    scale: f32,
+    /// How high it is while they stand.
+    high: f32,
+}
 
+/// A thigh, and what hangs from it. Which side: −1 is left.
 #[derive(Component)]
-struct Leg(f32);
+struct Leg {
+    side: f32,
+    shin: Entity,
+    boot: Entity,
+}
 
 #[derive(Component)]
 struct Torso;
@@ -76,57 +102,11 @@ impl Plugin for FoesPlugin {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Limb {
-    Torso,
-    Head,
-    Arm,
-    Leg,
-}
-
-fn limb(which: Limb) -> Arc<Model> {
-    static MODELS: OnceLock<[Arc<Model>; 4]> = OnceLock::new();
-    MODELS.get_or_init(|| [Limb::Torso, Limb::Head, Limb::Arm, Limb::Leg].map(|l| Arc::new(model(l))))[which as usize].clone()
-}
-
-/// Each drawn around the middle of its body.
-fn model(limb: Limb) -> Model {
-    let mut m = Model::default();
-    let at = Transform::from_xyz;
-    let (cloth, vest, dark, skin) = (srgb(0.27, 0.30, 0.22), srgb(0.16, 0.17, 0.14), srgb(0.05, 0.05, 0.05), srgb(0.72, 0.52, 0.42));
-    match limb {
-        Limb::Torso => {
-            m.of(Finish::Cloth).egg(at(0.0, 0.08, 0.0), Vec3::new(0.21, 0.27, 0.125), cloth);
-            m.of(Finish::Cloth).egg(at(0.0, -0.20, 0.0), Vec3::new(0.175, 0.15, 0.125), cloth);
-            m.of(Finish::Cloth).block(at(0.0, 0.06, 0.0), Vec3::new(0.34, 0.40, 0.27), 0.05, vest);
-            for x in [-0.10, 0.0, 0.10] {
-                m.of(Finish::Cloth).block(at(x, -0.06, -0.155), Vec3::new(0.08, 0.14, 0.05), 0.012, vest * 1.3);
-            }
-            m.of(Finish::Rubber).block(at(0.0, -0.22, 0.0), Vec3::new(0.35, 0.05, 0.26), 0.02, dark);
-        }
-        Limb::Head => {
-            m.of(Finish::Skin).egg(at(0.0, 0.0, -0.01), Vec3::new(0.078, 0.115, 0.095), skin);
-            m.of(Finish::Skin).sausage(Vec3::new(0.0, -0.16, 0.01), Vec3::new(0.0, -0.05, 0.01), 0.055, 0.05, 10, skin);
-            m.of(Finish::Polymer).egg(at(0.0, 0.045, 0.01), Vec3::new(0.115, 0.105, 0.135), srgb(0.20, 0.22, 0.16));
-            m.of(Finish::Glossy).block(at(0.0, 0.012, -0.095), Vec3::new(0.135, 0.045, 0.03), 0.012, dark);
-        }
-        Limb::Arm => {
-            m.of(Finish::Cloth).sausage(Vec3::Y * 0.27, Vec3::ZERO, 0.055, 0.045, 10, cloth);
-            m.of(Finish::Cloth).sausage(Vec3::ZERO, Vec3::NEG_Y * 0.24, 0.045, 0.034, 10, cloth);
-            m.of(Finish::Rubber).egg(at(0.0, -0.30, 0.0), Vec3::new(0.035, 0.06, 0.045), dark);
-        }
-        Limb::Leg => {
-            m.of(Finish::Cloth).sausage(Vec3::Y * 0.42, Vec3::ZERO, 0.085, 0.06, 10, cloth * 0.85);
-            m.of(Finish::Cloth).sausage(Vec3::ZERO, Vec3::NEG_Y * 0.36, 0.06, 0.045, 10, cloth * 0.85);
-            m.of(Finish::Rubber).block(at(0.0, -0.40, -0.05), Vec3::new(0.10, 0.10, 0.27), 0.03, dark);
-        }
-    }
-    m
-}
-
 const HEAD: Vec3 = Vec3::new(0.0, 0.72, 0.0);
 const CHEST: Vec3 = Vec3::new(0.0, 0.29, 0.0);
 const HIP: f32 = -0.02;
+/// Half as far as the hips are apart.
+const HIPS: f32 = 0.092;
 
 pub fn spawn(commands: &mut Commands, at: Vec3, health: f32, seed: u32) -> Entity {
     let walker = Walker::new(1.8, 1.2, 0.3);
@@ -134,6 +114,7 @@ pub fn spawn(commands: &mut Commands, at: Vec3, health: f32, seed: u32) -> Entit
     let foe = Foe {
         health,
         post: at,
+        leash: f32::MAX,
         yaw: dice.unit() * PI * 2.0,
         notice: 0.0,
         last: None,
@@ -153,37 +134,45 @@ pub fn spawn(commands: &mut Commands, at: Vec3, health: f32, seed: u32) -> Entit
     commands
         .spawn(body)
         .with_children(|c| {
-            let hit = |scale: f32| (Zone(scale), Layer::hitbox(), Solid::of(Surface::Flesh));
-            c.spawn((Torso, Transform::from_translation(CHEST), Visibility::default(), Drawn(limb(Limb::Torso)))).with_children(|c| {
-                c.spawn((Transform::from_translation(HEAD - CHEST), Drawn(limb(Limb::Head)), Visibility::default()));
-                // The carbine at the shoulder, both hands on it.
-                c.spawn((Transform::from_xyz(0.11, 0.21, -0.34), Drawn(gun), Visibility::default()));
-                let arm = |from: Vec3, to: Vec3| {
-                    let mut t = crate::shapes::between(to, from);
-                    t.translation = (from + to) / 2.0;
-                    t
-                };
-                c.spawn((arm(Vec3::new(0.21, 0.21, 0.0), Vec3::new(0.14, 0.10, -0.40)), Drawn(limb(Limb::Arm)), Visibility::default()));
-                c.spawn((arm(Vec3::new(-0.21, 0.21, 0.0), Vec3::new(0.08, 0.17, -0.56)), Drawn(limb(Limb::Arm)), Visibility::default()));
+            let hit = |scale: f32, high: f32| (Zone { scale, high }, Transform::from_xyz(0.0, high, 0.0), Layer::hitbox(), Solid::of(Surface::Flesh));
+            c.spawn((Torso, Transform::from_translation(CHEST), Visibility::default(), part(Part::Living))).with_children(|c| {
+                c.spawn((Transform::from_translation(HEAD - CHEST), part(Part::Head), Visibility::default()));
+                // The carbine, in the hands that are part of the torso.
+                c.spawn((Transform::from_translation(figure::GUN), Drawn(gun), Visibility::default()));
             });
             for side in [-1.0, 1.0] {
-                c.spawn((Leg(side), Transform::from_xyz(0.09 * side, HIP, 0.0), Visibility::default()))
-                    .with_child((Transform::from_xyz(0.0, -0.43, 0.0), Drawn(limb(Limb::Leg)), Visibility::default()));
+                let (mut shin, mut boot) = (Entity::PLACEHOLDER, Entity::PLACEHOLDER);
+                c.spawn((Transform::from_xyz(HIPS * side, HIP, 0.0), part(Part::Thigh(side > 0.0)), Visibility::default()))
+                    .with_children(|c| {
+                        shin = c
+                            .spawn((Transform::from_xyz(0.0, -THIGH, 0.0), part(Part::Shin), Visibility::default()))
+                            .with_children(|c| boot = c.spawn((Transform::from_xyz(0.0, -SHIN, 0.0), part(Part::Boot), Visibility::default())).id())
+                            .id();
+                    })
+                    .insert(Leg { side, shin, boot });
             }
-            c.spawn((hit(4.0), Collider::sphere(0.125), Transform::from_translation(HEAD + Vec3::Y * 0.02)));
-            c.spawn((hit(1.0), Collider::capsule(0.19, 0.32), Transform::from_translation(CHEST)));
-            c.spawn((hit(0.5), Collider::capsule(0.16, 0.55), Transform::from_xyz(0.0, -0.45, 0.0)));
+            c.spawn((hit(4.0, HEAD.y + 0.02), Collider::sphere(0.125)));
+            c.spawn((hit(1.0, CHEST.y), Collider::capsule(0.19, 0.32)));
+            c.spawn((hit(0.5, -0.45), Collider::capsule(0.16, 0.55)));
         })
         .id()
 }
 
 /// Somebody new comes when the last one has been gone for long enough.
-fn post(mut commands: Commands, time: Res<Time>, tuning: Res<Tuning>, foes: Query<(), With<Foe>>, mut posts: Query<(&Transform, &mut Post)>, mut seed: Local<u32>) {
+fn post(mut commands: Commands, time: Res<Time>, tuning: Res<Tuning>, mission: Res<Mission>, mut foes: Query<&mut Foe>, mut posts: Query<(&Transform, &mut Post)>, mut seed: Local<u32>) {
     for (at, mut post) in &mut posts {
-        if post.guard.is_some_and(|g| foes.contains(g)) {
+        if let Some(mut foe) = post.guard.and_then(|g| foes.get_mut(g).ok()) {
+            foe.leash = post.leash;
             continue;
         }
         let first = post.guard.is_none();
+        if post.once && !first {
+            post.fallen = true;
+            continue;
+        }
+        if post.waits.is_some_and(|flag| !mission.up(flag)) {
+            continue;
+        }
         post.vacant += time.delta_secs();
         if first || (tuning.foes.relief > 0.0 && post.vacant > tuning.foes.relief) {
             *seed += 1;
@@ -289,7 +278,7 @@ fn act(
                     foe.post + Vec3::new(off.x, 0.0, off.y)
                 }
             };
-            foe.goal = foe.post + (foe.goal - foe.post).with_y(0.0).clamp_length_max(spec.leash);
+            foe.goal = foe.post + (foe.goal - foe.post).with_y(0.0).clamp_length_max(spec.leash.min(foe.leash));
             foe.think = if fights { 1.0 + 1.6 * foe.dice.unit() } else { 3.0 + 5.0 * foe.dice.unit() };
             walker.crouch = fights && foe.dice.unit() < spec.care * 0.6;
         }
@@ -365,14 +354,14 @@ fn act(
     }
 }
 
-fn suffer(mut commands: Commands, time: Res<Time>, mut hurts: MessageReader<Hurt>, zones: Query<&Zone>, players: Query<&Transform, With<Player>>, mut foes: Query<(&mut Foe, &Walker, &Transform), Without<Player>>, corpses: Query<(Entity, &Corpse)>) {
+fn suffer(mut commands: Commands, time: Res<Time>, mut hurts: MessageReader<Hurt>, zones: Query<&Zone>, players: Query<&Transform, With<Player>>, posts: Query<&Post>, mut foes: Query<(&mut Foe, &Walker, &Transform), Without<Player>>, corpses: Query<(Entity, &Corpse)>) {
     let mut fallen = Vec::new();
     for hurt in hurts.read() {
         let Ok((mut foe, walker, at)) = foes.get_mut(hurt.body) else { continue };
         if foe.health <= 0.0 {
             continue;
         }
-        let zone = if hurt.how == How::Bullet { zones.get(hurt.part).map_or(1.0, |z| z.0) } else { 1.0 };
+        let zone = if hurt.how == How::Bullet { zones.get(hurt.part).map_or(1.0, |z| z.scale) } else { 1.0 };
         foe.health -= hurt.amount * zone;
         foe.push += hurt.push / 80.0;
         foe.error = (foe.error + 2.0).min(12.0);
@@ -384,6 +373,9 @@ fn suffer(mut commands: Commands, time: Res<Time>, mut hurts: MessageReader<Hurt
             foe.think = 0.0;
         }
         if foe.health <= 0.0 {
+            if posts.iter().any(|p| p.once && p.guard == Some(hurt.body)) {
+                items::spawn(&mut commands, items::dropped(foe.dice.unit()), walker.feet(at.translation));
+            }
             fallen.push((hurt.body, *at, walker.velocity, hurt.push, hurt.at));
         }
     }
@@ -401,28 +393,28 @@ fn suffer(mut commands: Commands, time: Res<Time>, mut hurts: MessageReader<Hurt
 
 /// Six bodies on joints, where the living one stood.
 fn fall(commands: &mut Commands, at: Transform, velocity: Vec3, push: Vec3, hit: Vec3, now: f32) {
-    let mut part = |which: Limb, off: Vec3, collider: Collider, mass: f32| {
+    let mut piece = |which: Part, off: Vec3, collider: Collider, mass: f32| {
         let place = at * Transform::from_translation(off);
         // The nearer to the hit, the more of it.
         let share = (1.0 - place.translation.distance(hit) / 0.9).max(0.05);
         let spin = (hit - place.translation).cross(push * share) * 0.5;
         commands
             .spawn((
-                (Corpse(now), Loose, Drawn(limb(which)), place, Visibility::default()),
+                (Corpse(now), Loose, part(which), place, Visibility::default()),
                 (RigidBody::Dynamic, collider, Mass(mass), Friction::new(0.9), Layer::ragdoll(), Solid::of(Surface::Flesh)),
                 (LinearVelocity(velocity + (push * share / mass.max(8.0)).clamp_length_max(9.0)), AngularVelocity(spin.clamp_length_max(8.0)), AngularDamping(1.2), LinearDamping(0.1)),
             ))
             .id()
     };
-    let torso = part(Limb::Torso, CHEST, Collider::capsule(0.16, 0.34), 38.0);
-    let head = part(Limb::Head, HEAD, Collider::sphere(0.115), 6.0);
+    let torso = piece(Part::Torso, CHEST, Collider::capsule(0.16, 0.34), 38.0);
+    let head = piece(Part::Head, HEAD, Collider::sphere(0.115), 6.0);
     let mut joints = vec![(head, CHEST + Vec3::Y * 0.31, HEAD, 0.6, Quat::IDENTITY)];
     for side in [-1.0, 1.0] {
         let shoulder = Vec3::new(0.23 * side, 0.50, 0.0);
-        let arm = part(Limb::Arm, shoulder - Vec3::Y * 0.27, Collider::capsule(0.045, 0.52), 5.0);
+        let arm = piece(Part::Arm, shoulder - Vec3::Y * 0.27, Collider::capsule(0.045, 0.52), 5.0);
         joints.push((arm, shoulder, shoulder - Vec3::Y * 0.27, 1.9, Quat::IDENTITY));
         let hip = Vec3::new(0.10 * side, HIP, 0.0);
-        let leg = part(Limb::Leg, hip - Vec3::Y * 0.43, Collider::capsule(0.065, 0.74), 12.0);
+        let leg = piece(Part::Leg, hip - Vec3::Y * 0.43, Collider::capsule(0.065, 0.74), 12.0);
         joints.push((leg, hip, hip - Vec3::Y * 0.43, 1.1, Quat::IDENTITY));
     }
     for (body, at, middle, swing, _) in joints {
@@ -436,22 +428,73 @@ fn fall(commands: &mut Commands, at: Transform, velocity: Vec3, push: Vec3, hit:
     }
 }
 
-/// Legs swing with the way walked.
-fn swing(foes: Query<(&Walker, &Children), With<Foe>>, mut legs: Query<(&Leg, &mut Transform), Without<Torso>>, mut torsos: Query<&mut Transform, With<Torso>>) {
-    for (walker, children) in &foes {
-        let speed = walker.velocity.with_y(0.0).length();
+/// Thigh and shin, as turns about x, for a foot that is `down` below the
+/// hip and `ahead` of it: the knee goes forward.
+fn bend(down: f32, ahead: f32) -> (f32, f32) {
+    let far = Vec2::new(down, ahead).length().clamp(0.12, THIGH + SHIN - 0.002);
+    let to = ahead.atan2(down);
+    let knee = ((THIGH * THIGH + far * far - SHIN * SHIN) / (2.0 * THIGH * far)).clamp(-1.0, 1.0).acos();
+    let inner = ((THIGH * THIGH + SHIN * SHIN - far * far) / (2.0 * THIGH * SHIN)).clamp(-1.0, 1.0).acos();
+    (to + knee, inner - PI)
+}
+
+/// Feet go the way walked, knees and hips follow; crouched, one knee is on
+/// the ground. What bullets hit goes along.
+fn swing(
+    time: Res<Time>,
+    foes: Query<(&Foe, &Walker, &Children)>,
+    legs: Query<&Leg>,
+    mut parts: Query<&mut Transform, (Without<Foe>, Without<Torso>, Without<Zone>)>,
+    mut torsos: Query<&mut Transform, With<Torso>>,
+    mut zones: Query<(&Zone, &mut Transform), Without<Torso>>,
+) {
+    for (foe, walker, children) in &foes {
+        // The way walked, as the body sees it.
+        let way = Quat::from_rotation_y(-foe.yaw) * walker.velocity.with_y(0.0);
+        let speed = way.length();
+        let go = (speed / 1.2).min(1.0);
+        let ahead = if speed > 0.05 { -way.z / speed } else { 1.0 };
+        let aside = if speed > 0.05 { way.x / speed } else { 0.0 };
         let phase = walker.strode / 1.5 * PI;
-        let down = walker.tall.0 - walker.height;
+        let low = walker.crouched().clamp(0.0, 1.0);
+        let bob = (phase * 2.0).cos() * 0.018 * go * (1.0 - low);
+        // The hips over the ground, and as seen from the capsule's middle.
+        let hips = 0.865 + (0.44 - 0.865) * low + bob - 0.02 * go;
+        let hip = hips - walker.height / 2.0;
+        let shift = hip - HIP;
+        let breath = (time.elapsed_secs() * 1.9 + foe.post.x).sin() * 0.004;
+        let lean = -0.03 - 0.035 * speed.min(4.0) * ahead - 0.10 * low;
         for child in children.iter() {
-            if let Ok((leg, mut transform)) = legs.get_mut(child) {
-                let swing = phase.sin() * leg.0 * (speed / 5.0).min(1.0) * 0.75;
-                // Crouched, one knee goes forward and one back.
-                let kneel = walker.crouched() * if leg.0 > 0.0 { 1.0 } else { -0.8 };
-                transform.rotation = Quat::from_rotation_x(swing + kneel);
-                transform.translation.y = HIP - down * 0.4;
+            if let Ok(leg) = legs.get(child) {
+                let turn = phase + if leg.side > 0.0 { 0.0 } else { PI };
+                let stride = (0.16 + 0.05 * speed).min(0.34) * go;
+                let lift = turn.cos().max(0.0) * (0.05 + 0.035 * speed).min(0.17) * go;
+                // Standing, one foot is a little before the other.
+                let rest = -0.07 * leg.side * (1.0 - go);
+                let kneel = if leg.side < 0.0 { 0.20 } else { -0.30 };
+                let step = turn.sin() * stride;
+                let foot = (rest + step * ahead) * (1.0 - low) + (kneel + step * ahead * 0.5) * low;
+                let (thigh, shin) = bend(hips - ANKLE - lift, foot);
+                let out = (step * aside).atan2(hips) + 0.05 * leg.side * (1.0 - go);
+                if let Ok(mut t) = parts.get_mut(child) {
+                    t.translation = Vec3::new(HIPS * leg.side, hip, 0.0);
+                    t.rotation = Quat::from_rotation_z(out) * Quat::from_rotation_x(thigh);
+                }
+                if let Ok(mut t) = parts.get_mut(leg.shin) {
+                    t.rotation = Quat::from_rotation_x(shin);
+                }
+                if let Ok(mut t) = parts.get_mut(leg.boot) {
+                    // The sole stays level, but for the toes as it lifts.
+                    let toes = if leg.side > 0.0 { -0.9 * low } else { 0.0 } - 2.2 * lift;
+                    t.rotation = Quat::from_rotation_x(-thigh - shin + toes);
+                }
             }
             if let Ok(mut torso) = torsos.get_mut(child) {
-                torso.translation = CHEST - Vec3::Y * down * 0.5 + Vec3::Y * (phase * 2.0).cos() * 0.015 * (speed / 3.0).min(1.0);
+                torso.translation = CHEST + Vec3::Y * (shift + breath);
+                torso.rotation = Quat::from_euler(EulerRot::YXZ, phase.sin() * 0.05 * go, lean, 0.0);
+            }
+            if let Ok((zone, mut t)) = zones.get_mut(child) {
+                t.translation.y = zone.high + shift * if zone.high < 0.0 { 0.5 } else { 1.0 };
             }
         }
     }
@@ -462,6 +505,21 @@ fn clear(mut commands: Commands, corpses: Query<(Entity, &Transform), With<Corps
     for (entity, at) in &corpses {
         if at.translation.y < -20.0 {
             commands.entity(entity).despawn();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn feet_get_where_they_are_meant_to() {
+        for (down, ahead) in [(0.78, 0.0), (0.7, 0.25), (0.36, -0.3), (0.36, 0.2), (0.6, -0.2)] {
+            let (thigh, shin) = bend(down, ahead);
+            let foot = Quat::from_rotation_x(thigh) * (Vec3::Y * -THIGH + Quat::from_rotation_x(shin) * Vec3::Y * -SHIN);
+            assert!(foot.distance(Vec3::new(0.0, -down, -ahead)) < 0.01, "{foot} for {down}, {ahead}");
+            assert!(shin <= 0.0, "a knee bends forward");
         }
     }
 }

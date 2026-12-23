@@ -1,17 +1,23 @@
-//! bumm: a yard to shoot, throw and blow things up in.
+//! bumm: a few levels, and a yard to shoot, throw and blow things up in.
 
 mod armoury;
 mod ballistics;
 mod controls;
 mod effects;
+mod figure;
 mod foes;
 mod guns;
 mod harm;
 mod hud;
+mod items;
+mod levels;
 mod lift;
 mod look;
+mod menu;
+mod mission;
 mod player;
 mod props;
+mod sculpt;
 mod shapes;
 mod sky;
 mod sound;
@@ -46,10 +52,13 @@ impl Plugin for SimPlugin {
                 player::PlayerPlugin,
                 foes::FoesPlugin,
                 yard::YardPlugin,
+                items::ItemsPlugin,
+                mission::MissionPlugin,
             ))
             .add_systems(PreStartup, |mut commands: Commands, mut time: ResMut<Time<Virtual>>| {
                 // A slow computer slows the game down rather than choking.
-                time.set_max_delta(Duration::from_millis(50));
+                // When it only runs for a picture, it had better get there.
+                time.set_max_delta(Duration::from_millis(if std::env::var_os("BUMM_SHOT").is_some() { 250 } else { 50 }));
                 player::spawn(&mut commands, Transform::from_translation(player::START));
             });
     }
@@ -58,7 +67,10 @@ impl Plugin for SimPlugin {
 fn main() {
     let [w, h] = tools::floats::<2>("BUMM_SIZE").unwrap_or([1280.0, 720.0]);
     let window = Window { title: "bumm".into(), name: Some("bumm".into()), resolution: WindowResolution::new(w as u32, h as u32), ..default() };
+    // Behind the first menu lies the yard.
+    let place = mission::Place(tools::floats::<1>("BUMM_LEVEL").map_or(0, |[n]| n as usize));
     App::new()
+        .insert_resource(place)
         .add_plugins(DefaultPlugins.set(WindowPlugin { primary_window: Some(window), ..default() }))
         .insert_resource(DirectionalLightShadowMap { size: 2048 })
         .add_plugins(SimPlugin)
@@ -73,6 +85,7 @@ fn main() {
             effects::EffectsPlugin,
             sound::SoundPlugin,
             hud::HudPlugin,
+            menu::MenuPlugin,
         ))
         // The softer shadow filter hangs some Intel graphics.
         .add_systems(PostStartup, |mut commands: Commands, cameras: Query<Entity, With<Camera3d>>| {
@@ -88,15 +101,20 @@ mod tests {
     use super::*;
     use bevy::time::TimeUpdateStrategy;
 
-    fn yard() -> App {
+    pub fn game(place: mission::Place) -> App {
         let mut app = App::new();
+        app.insert_resource(place);
         app.add_plugins((MinimalPlugins, TransformPlugin, SimPlugin)).insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(1.0 / 60.0)));
         app.finish();
         app.cleanup();
         app
     }
 
-    fn run(app: &mut App, seconds: f32) {
+    fn yard() -> App {
+        game(mission::Place(0))
+    }
+
+    pub fn run(app: &mut App, seconds: f32) {
         for _ in 0..(seconds * 60.0) as usize {
             app.update();
         }
