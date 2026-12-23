@@ -146,7 +146,7 @@ impl Shape {
                 self.vertex(place(a.0, a.2), flat(1), along, color, Vec2::new(run + long, a.0));
                 self.vertex(place(b.0, b.2), flat(1), along, color, Vec2::new(run + long, b.0));
                 self.vertex(place(b.0, b.1), flat(0), along, color, Vec2::new(run, b.0));
-                self.indices.extend([first, first + 2, first + 1, first, first + 3, first + 2]);
+                self.indices.extend([first, first + 1, first + 2, first, first + 2, first + 3]);
             }
             run += long;
         }
