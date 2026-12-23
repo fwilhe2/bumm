@@ -1,0 +1,133 @@
+//! bumm: a yard to shoot, throw and blow things up in.
+
+mod armoury;
+mod ballistics;
+mod controls;
+mod effects;
+mod foes;
+mod guns;
+mod harm;
+mod hud;
+mod lift;
+mod look;
+mod player;
+mod props;
+mod shapes;
+mod sky;
+mod sound;
+mod textures;
+mod tools;
+mod tuning;
+mod viewmodel;
+mod walker;
+mod yard;
+
+use std::time::Duration;
+
+use avian3d::prelude::*;
+use bevy::{light::{DirectionalLightShadowMap, ShadowFilteringMethod}, prelude::*, window::WindowResolution};
+
+/// Everything that happens, with or without anybody watching.
+struct SimPlugin;
+
+impl Plugin for SimPlugin {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(Time::<Fixed>::from_hz(60.0))
+            .add_plugins(PhysicsPlugins::default().set(PhysicsInterpolationPlugin::interpolate_all()))
+            .add_message::<sound::Play>()
+            .add_plugins((
+                tuning::TuningPlugin(tuning::starting()),
+                walker::WalkerPlugin,
+                harm::HarmPlugin,
+                guns::GunsPlugin,
+                ballistics::BallisticsPlugin,
+                props::PropsPlugin,
+                lift::LiftPlugin,
+                player::PlayerPlugin,
+                foes::FoesPlugin,
+                yard::YardPlugin,
+            ))
+            .add_systems(PreStartup, |mut commands: Commands, mut time: ResMut<Time<Virtual>>| {
+                // A slow computer slows the game down rather than choking.
+                time.set_max_delta(Duration::from_millis(50));
+                player::spawn(&mut commands, Transform::from_translation(player::START));
+            });
+    }
+}
+
+fn main() {
+    let [w, h] = tools::floats::<2>("BUMM_SIZE").unwrap_or([1280.0, 720.0]);
+    let window = Window { title: "bumm".into(), name: Some("bumm".into()), resolution: WindowResolution::new(w as u32, h as u32), ..default() };
+    App::new()
+        .add_plugins(DefaultPlugins.set(WindowPlugin { primary_window: Some(window), ..default() }))
+        .insert_resource(DirectionalLightShadowMap { size: 2048 })
+        .add_plugins(SimPlugin)
+        .add_plugins((
+            tools::ToolsPlugin,
+            controls::ControlsPlugin,
+            tuning::PanelPlugin,
+            sky::SkyPlugin,
+            look::LookPlugin,
+            player::EyesPlugin,
+            viewmodel::ViewmodelPlugin,
+            effects::EffectsPlugin,
+            sound::SoundPlugin,
+            hud::HudPlugin,
+        ))
+        // The softer shadow filter hangs some Intel graphics.
+        .add_systems(PostStartup, |mut commands: Commands, cameras: Query<Entity, With<Camera3d>>| {
+            for camera in &cameras {
+                commands.entity(camera).insert((ShadowFilteringMethod::Hardware2x2, Msaa::Sample4));
+            }
+        })
+        .run();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::time::TimeUpdateStrategy;
+
+    fn yard() -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, TransformPlugin, SimPlugin)).insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(1.0 / 60.0)));
+        app.finish();
+        app.cleanup();
+        app
+    }
+
+    fn run(app: &mut App, seconds: f32) {
+        for _ in 0..(seconds * 60.0) as usize {
+            app.update();
+        }
+    }
+
+    #[test]
+    fn the_yard_comes_to_rest_and_the_player_stands() {
+        let mut app = yard();
+        run(&mut app, 4.0);
+        let world = app.world_mut();
+        let (_, walker, at) = world.query::<(&player::Player, &walker::Walker, &Transform)>().single(world).unwrap();
+        assert!(walker.grounded, "in the air at {}", at.translation);
+        assert!(walker.feet(at.translation).y.abs() < 0.1);
+        for (kind, at) in world.query::<(&props::Kind, &Transform)>().iter(world) {
+            assert!(at.translation.is_finite() && at.translation.y > -0.1, "{kind:?} fell to {}", at.translation);
+        }
+        assert_eq!(world.query::<&foes::Foe>().iter(world).count(), 5);
+    }
+
+    #[test]
+    fn a_shot_foe_falls_and_stays_whole() {
+        let mut app = yard();
+        run(&mut app, 0.5);
+        let world = app.world_mut();
+        let (foe, at) = world.query_filtered::<(Entity, &Transform), With<foes::Foe>>().iter(world).map(|(e, t)| (e, t.translation)).next().unwrap();
+        world.write_message(harm::Hurt { body: foe, part: foe, amount: 500.0, push: Vec3::Z * 6.0, at, by: None, how: harm::How::Bullet });
+        run(&mut app, 3.0);
+        let world = app.world_mut();
+        assert!(world.get_entity(foe).is_err());
+        for (_, at) in world.query_filtered::<(&Mass, &Transform), Without<props::Kind>>().iter(world) {
+            assert!(at.translation.is_finite() && at.translation.y > -0.2 && at.translation.y < 3.0, "a limb at {}", at.translation);
+        }
+    }
+}

@@ -1,0 +1,174 @@
+//! What is written over the picture: crosshair, rounds, health, hints,
+//! the scope, and the controls while the game is paused.
+
+use bevy::prelude::*;
+
+use crate::{
+    controls::{Act, Device, Playing},
+    foes::Foe,
+    guns::{Arsenal, Doing, LIFTER},
+    harm::Hurt,
+    lift::Lifter,
+    player::Player,
+    props::Kind,
+    tuning::Tuning,
+    yard::Chosen,
+};
+
+#[derive(Component, Clone, Copy, PartialEq)]
+enum Piece {
+    Health,
+    Rounds,
+    Hint,
+    Shelf,
+}
+
+/// The crosshair's four strokes, by which way they lie.
+#[derive(Component)]
+struct Stroke(Vec2);
+
+#[derive(Component)]
+struct Mark;
+
+#[derive(Component)]
+struct Red;
+
+#[derive(Component)]
+struct Scope;
+
+#[derive(Component)]
+struct Help;
+
+const HELP: &str = "\
+bumm: paused
+
+                 mouse + keys      keys alone         Xbox pad
+ walk            W A S D           W A S D            left stick
+ look            mouse             arrows             right stick
+ fire            left button       F / Enter          RT
+ aim             right button      Q (stays)          LT
+ run             left Shift        left Shift         L3
+ jump / crouch   Space / Ctrl, C   Space / C          A / B, R3
+ reload          R                 R                  X
+ grenade         G                 G                  LB
+ take / drop     E                 E                  RB
+ next gun        wheel, 1-5        1-5, X             Y, D-pad left/right
+ put a thing     B                 B                  D-pad up
+ which thing     V                 V                  D-pad down
+ slow motion     T                 T                  Back
+ pause           Esc               Esc                Start
+
+ 5 is the lifter: aim pulls and holds, fire throws.
+ F1 numbers to play with   F5 put everything back   F11 full screen
+ O another sky             M no sound
+
+ Esc, Enter, a click, A or Start: go on";
+
+pub struct HudPlugin;
+
+impl Plugin for HudPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Startup, build).add_systems(Update, (write, cross, cover));
+    }
+}
+
+fn build(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
+    let _ = fonts.insert(AssetId::default(), Font::from_bytes(epaint_default_fonts::HACK_REGULAR.to_vec()));
+    let full = || Node { position_type: PositionType::Absolute, width: percent(100), height: percent(100), align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..default() };
+    let font = |size: f32| TextFont { font_size: FontSize::Px(size), ..default() };
+    commands.spawn((Red, full(), BackgroundColor(Color::NONE)));
+    // The scope: a ring so thick that it fills the screen around the hole.
+    commands.spawn((Scope, Visibility::Hidden, Node { overflow: Overflow::clip(), ..full() })).with_children(|c| {
+        let node = |w: Val, h: Val| Node { position_type: PositionType::Absolute, width: w, height: h, ..default() };
+        c.spawn((Node { flex_shrink: 0.0, width: px(3600), height: px(3600), border: UiRect::all(px(1480)), border_radius: BorderRadius::MAX, ..default() }, BorderColor::all(Color::BLACK)));
+        c.spawn((node(px(640), px(1.5)), BackgroundColor(Color::BLACK)));
+        c.spawn((node(px(1.5), px(640)), BackgroundColor(Color::BLACK)));
+    });
+    commands.spawn(full()).with_children(|c| {
+        for way in [Vec2::X, Vec2::NEG_X, Vec2::Y, Vec2::NEG_Y] {
+            let (w, h) = if way.x != 0.0 { (9.0, 2.0) } else { (2.0, 9.0) };
+            c.spawn((Stroke(way), Node { position_type: PositionType::Absolute, width: px(w), height: px(h), ..default() }, BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.85))));
+        }
+        c.spawn((Mark, Text::new("x"), font(26.0), TextColor(Color::NONE), Node { position_type: PositionType::Absolute, ..default() }));
+    });
+    let corner = |piece: Piece, node: Node, size: f32| (piece, Text::default(), font(size), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.9)), TextShadow::default(), Node { position_type: PositionType::Absolute, ..node });
+    commands.spawn(corner(Piece::Health, Node { left: px(24), bottom: px(20), ..default() }, 26.0));
+    commands.spawn(corner(Piece::Rounds, Node { right: px(24), bottom: px(20), ..default() }, 26.0));
+    commands.spawn(corner(Piece::Shelf, Node { left: px(24), top: px(18), ..default() }, 14.0));
+    commands.spawn(full()).with_child(corner(Piece::Hint, Node { top: percent(62), ..default() }, 17.0));
+    commands.spawn((Help, full(), GlobalZIndex(5), BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.72)), Visibility::Hidden)).with_child((Text::new(HELP), font(16.0)));
+}
+
+fn write(player: Single<(&Player, &Arsenal, &Lifter)>, device: Res<Device>, tuning: Res<Tuning>, chosen: Res<Chosen>, time: Res<Time<Virtual>>, kinds: Query<&Kind>, mut texts: Query<(&Piece, &mut Text)>) {
+    let (player, arsenal, lifter) = *player;
+    for (piece, mut text) in &mut texts {
+        let new = match piece {
+            Piece::Health => format!("{:.0}", player.health.max(0.0)),
+            Piece::Rounds => match arsenal.spec(&tuning) {
+                Some(gun) => format!("{}  {} / {}", gun.name, arsenal.loaded[arsenal.held], gun.magazine),
+                None => "Lifter".into(),
+            },
+            Piece::Shelf => format!("put down: {}{}", chosen.name(), if time.relative_speed() < 0.99 { "\nslow motion" } else { "" }),
+            Piece::Hint => {
+                let name = |e| kinds.get(e).map_or("it", |k| k.name());
+                if player.dead.is_some() {
+                    "down".into()
+                } else if lifter.carries().is_some() {
+                    format!("{}: throw    {}: put down", device.button(Act::Fire), device.button(Act::Grab))
+                } else if let Some(e) = lifter.reaching {
+                    format!("{}: take {}", device.button(Act::Grab), name(e))
+                } else if arsenal.held == LIFTER {
+                    format!("{}: pull and hold    {}: throw", device.button(Act::Aim), device.button(Act::Fire))
+                } else if arsenal.loaded[arsenal.held] == 0 && !matches!(arsenal.doing, Doing::Reload(..)) {
+                    format!("{}: reload", device.button(Act::Reload))
+                } else {
+                    String::new()
+                }
+            }
+        };
+        if text.0 != new {
+            text.0 = new;
+        }
+    }
+}
+
+fn cross(
+    time: Res<Time>,
+    window: Single<&Window>,
+    camera: Single<&Projection, With<Camera3d>>,
+    player: Single<(Entity, &Player, &Arsenal, &Lifter)>,
+    tuning: Res<Tuning>,
+    foes: Query<(), With<Foe>>,
+    mut hurts: MessageReader<Hurt>,
+    mut strokes: Query<(&Stroke, &mut UiTransform, &mut BackgroundColor)>,
+    mut mark: Single<&mut TextColor, With<Mark>>,
+    mut fresh: Local<f32>,
+) {
+    let (me, player, arsenal, lifter) = *player;
+    if hurts.read().any(|h| h.by == Some(me) && foes.contains(h.body)) {
+        *fresh = 1.0;
+    }
+    *fresh = (*fresh - time.delta_secs() * 4.0).max(0.0);
+    mark.0 = Color::srgba(1.0, 0.25, 0.15, *fresh);
+    let fov = if let Projection::Perspective(p) = *camera { p.fov } else { 1.0 };
+    let gap = arsenal.scatter.to_radians() / fov * window.height() + 8.0;
+    // Sights at the eye need no crosshair.
+    let shown = if player.dead.is_some() || lifter.carries().is_some() { 0.0 } else { 0.85 * (1.0 - arsenal.aimed * 1.4).max(0.0) };
+    let shown = if arsenal.spec(&tuning).is_none() { 0.85 } else { shown };
+    for (stroke, mut place, mut color) in &mut strokes {
+        place.translation = Val2::px(stroke.0.x * gap, stroke.0.y * gap);
+        color.0 = Color::srgba(1.0, 1.0, 1.0, shown);
+    }
+}
+
+fn cover(playing: Res<Playing>, tuning: Res<Tuning>, player: Single<(&Player, &Arsenal)>, mut red: Single<&mut BackgroundColor, With<Red>>, mut scope: Single<&mut Visibility, (With<Scope>, Without<Help>)>, mut help: Single<&mut Visibility, (With<Help>, Without<Scope>)>) {
+    let (player, arsenal) = *player;
+    let hurt = player.hit_from.1 * 0.22 + (1.0 - player.health / 100.0).clamp(0.0, 1.0) * 0.10;
+    red.0 = match player.dead {
+        Some(t) => Color::srgba(0.05, 0.0, 0.0, (t / 2.5).min(1.0)),
+        None => Color::srgba(0.5, 0.0, 0.0, hurt),
+    };
+    let show = |b: bool| if b { Visibility::Inherited } else { Visibility::Hidden };
+    scope.set_if_neq(show(arsenal.scoped(&tuning)));
+    help.set_if_neq(show(!playing.0));
+}
