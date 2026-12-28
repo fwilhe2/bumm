@@ -102,7 +102,7 @@ the top of `src/tools.rs`.
 The real bodies are new and have not been looked at closely: how vest, helmet
 and gloves sit on them, how they fall, and what they cost in frames.
 `BUMM_PEOPLE=clay` brings the old ones back. On a busy computer `BUMM_SHOT` can
-quit before the picture is written.
+quit before the picture is written. [OPEN.md](OPEN.md) has the details.
 
 Opponents find their way with feelers only and get stuck behind big things;
 they do not look for cover, and cannot climb.
