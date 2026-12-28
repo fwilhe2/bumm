@@ -113,6 +113,8 @@ pub struct Act {
     pub look: Vec2,
     /// From 0 to 1 through a change of magazines.
     pub reload: Option<f32>,
+    /// The same through the throw of a grenade.
+    pub toss: Option<f32>,
     /// Thrown back by a shot, 0 to 1.
     pub kick: f32,
     /// Thrown about by a hit: forward, and over to the left.
@@ -336,7 +338,10 @@ pub fn arms(act: &Act, chest: Transform) -> Arms {
     let mut raised = smooth(0.0, 1.0, act.raised);
     let reload = act.reload.unwrap_or(0.0);
     let tilt = bump(reload, 0.0, 0.14, 0.82, 1.0);
-    raised *= 1.0 - 0.45 * tilt;
+    // Throwing, the right hand keeps the gun and lets it sink.
+    let toss = act.toss.unwrap_or(0.0);
+    let throws = bump(toss, 0.0, 0.18, 0.80, 1.0);
+    raised *= 1.0 - 0.45 * tilt - 0.65 * throws;
     let mut gun = blend(low, shouldered(chest, act.pitch, act.kick), raised);
     gun.rotation *= Quat::from_euler(EulerRot::YXZ, 0.15 * tilt, 0.42 * tilt, -0.35 * tilt);
 
@@ -354,6 +359,15 @@ pub fn arms(act: &Act, chest: Transform) -> Arms {
         if (0.18..0.66).contains(&reload) {
             magazine = hand * Transform::from_matrix(grasp.to_matrix().inverse() * pivot.to_matrix());
         }
+    }
+    if act.toss.is_some() {
+        // From the belt, back past the ear, and over the top.
+        let hand = |x: f32, y: f32, z: f32, up: f32| chest * Transform::from_xyz(x, y, z).with_rotation(Quat::from_rotation_x(up) * grasp.rotation);
+        let (belt, back, over) = (hand(-0.14, -0.06, -0.24, -0.4), hand(-0.33, 0.36, 0.06, 1.5), hand(-0.12, 0.40, -0.50, 0.2));
+        let mut hand = blend(belt, back, smooth(0.18, 0.44, toss));
+        hand = blend(hand, over, smooth(0.46, 0.60, toss));
+        hand.translation += chest.rotation * Vec3::new(0.0, -0.45, 0.10) * smooth(0.62, 0.85, toss);
+        left = blend(left, hand, throws);
     }
     Arms {
         gun,
@@ -518,6 +532,7 @@ fn worn(part: Part, rough: f32) -> Model {
         }
         Part::Chest => {
             vest(&mut c, &dye);
+            scarf(&mut c);
             aerial(&mut model, &dye);
         }
         Part::Head => {
@@ -600,6 +615,24 @@ fn vest(c: &mut Clay, dye: &Dyes) {
     c.slab(v(0.0, -0.010, 0.245), v(0.080, 0.062, 0.020), 0.014, 0.004);
     c.color = dye.cloth * 0.8;
     c.cone(v(-0.105, 0.225, 0.190), v(0.105, 0.225, 0.190), 0.038, 0.038, 0.006);
+}
+
+/// Wound round the neck twice and hanging down in front, into the vest:
+/// the shirts of the real bodies are cut low there.
+fn scarf(c: &mut Clay) {
+    for (k, (high, wide, drop, thick)) in [(0.262, 0.094, 0.052, 0.027), (0.300, 0.080, 0.034, 0.022)].into_iter().enumerate() {
+        c.color = srgb(0.46, 0.41, 0.30) * (1.0 - 0.12 * k as f32);
+        let spot = |i: usize| {
+            let (sin, cos) = (i as f32 / 12.0 * std::f32::consts::TAU + 0.3 * k as f32).sin_cos();
+            // Lower in front, and never quite even.
+            Vec3::new(sin * wide, high - drop * cos.max(-0.3) + 0.006 * (3.0 * sin + 2.0 * k as f32).sin(), 0.004 - cos * wide * 0.96)
+        };
+        for i in 0..12 {
+            c.cone(spot(i), spot(i + 1), thick, thick, 0.008);
+        }
+    }
+    c.color = srgb(0.46, 0.41, 0.30);
+    c.egg(Vec3::new(0.010, 0.200, -0.100), Vec3::new(0.088, 0.074, 0.034), 0.016);
 }
 
 fn thigh(c: &mut Clay, dye: &Dyes, side: f32, holster: bool) {

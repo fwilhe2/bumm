@@ -5,6 +5,11 @@
 //! - `BUMM_POSE=x,y,z,yaw,pitch` puts the camera there, away from the
 //!   player; `BUMM_START=x,z,yaw,pitch` the player; `BUMM_LEVEL=1` starts
 //!   in that level, 0 in the yard.
+//! - `BUMM_WATCH=n,far,turn,up` keeps the camera on the nth opponent, so far
+//!   from them, m, turned round them, rad, and so high, m; also when they
+//!   have fallen. Several of these, with `;` between them, are for one
+//!   picture each; n below 0 is whoever throws a grenade. No gun and no numbers are in the way then.
+//! - `BUMM_HIT=2:20,4:500` hurts that opponent, or the first: when, how much.
 //! - `BUMM_KEYS=1+2:KeyW,3:Mouse1,4:Digit3` presses keys by itself: from
 //!   which second on, for how long, which.
 //! - `BUMM_STEP=0.033`: with a picture ahead, every frame takes this long,
@@ -18,7 +23,10 @@
 //!
 //! Such runs drop what real hands do meanwhile, and are silent.
 
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 use bevy::{
     ecs::message::Messages,
@@ -26,6 +34,12 @@ use bevy::{
     prelude::*,
     render::view::screenshot::{Screenshot, save_to_disk},
     time::{TimeSystems, TimeUpdateStrategy},
+};
+
+use crate::{
+    foes::{Corpse, Foe},
+    harm::{How, Hurt},
+    viewmodel::Hands,
 };
 
 /// Chance, the same every run.
@@ -75,8 +89,11 @@ impl Dice {
 }
 
 pub fn floats<const N: usize>(name: &str) -> Option<[f32; N]> {
-    let text = std::env::var(name).ok()?;
-    let numbers: Option<Vec<f32>> = text.split(',').map(|n| n.trim().parse().ok()).collect();
+    numbers(&std::env::var(name).ok()?)
+}
+
+fn numbers<const N: usize>(text: &str) -> Option<[f32; N]> {
+    let numbers: Option<Vec<f32>> = text.split([',', 'x']).map(|n| n.trim().parse().ok()).collect();
     numbers?.try_into().ok()
 }
 
@@ -110,6 +127,63 @@ impl Plugin for ToolsPlugin {
                     *how = TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(if soon { step } else { 0.24 }));
                 }).before(TimeSystems));
             }
+        }
+        let views: Vec<[f32; 4]> = std::env::var("BUMM_WATCH").unwrap_or_default().split(';').filter_map(numbers).collect();
+        let first = views.first().map_or(0, |v| v[0] as usize);
+        if !views.is_empty() {
+            let mut last: HashMap<usize, (Vec3, f32)> = HashMap::new();
+            let mut who: Vec<Entity> = Vec::new();
+            let (mut view, mut thrower) = (0, 0);
+            app.add_systems(
+                PostUpdate,
+                (move |shots: Option<Res<Shots>>, foes: Query<(Entity, &Foe, &Transform), Without<Camera3d>>, corpses: Query<&Transform, (With<Corpse>, Without<Camera3d>)>, mut eyes: Query<&mut Transform, With<Camera3d>>, mut away: Query<&mut Visibility, Or<(With<Hands>, (With<Node>, Without<ChildOf>))>>| {
+                    away.iter_mut().for_each(|mut a| *a = Visibility::Hidden);
+                    if who.is_empty() {
+                        who = foes.iter().map(|f| f.0).collect();
+                        who.sort();
+                    }
+                    // A picture shows this frame: the next view is for after it.
+                    let [which, far, turn, up] = views[view.min(views.len() - 1)];
+                    view = shots.map_or(0, |s| s.taken);
+                    if which < 0.0
+                        && let Some(k) = who.iter().position(|w| foes.get(*w).is_ok_and(|f| f.1.toss > 0.0))
+                    {
+                        thrower = k;
+                    }
+                    let which = if which < 0.0 { thrower } else { which as usize };
+                    if let Some((_, foe, at)) = who.get(which).and_then(|w| foes.get(*w).ok()) {
+                        let yaw = last.get(&which).map_or(foe.yaw, |l| l.1);
+                        // From one side while it films, but not behind each new picture.
+                        let yaw = if views.len() > 1 { foe.yaw } else { yaw };
+                        last.insert(which, (at.translation.with_y(at.translation.y - 0.9), yaw));
+                    } else if let Some(l) = last.get_mut(&which)
+                        && let Some(at) = corpses.iter().map(|c| c.translation.with_y(0.0)).min_by(|a, b| a.distance(l.0).total_cmp(&b.distance(l.0)))
+                    {
+                        l.0 += (at - l.0).with_y(0.0);
+                    }
+                    let (Some((at, yaw)), Ok(mut eye)) = (last.get(&which).copied(), eyes.single_mut()) else { return };
+                    let from = at + Quat::from_rotation_y(yaw + turn) * Vec3::new(0.0, 0.0, -far) + Vec3::Y * up;
+                    *eye = Transform::from_translation(from).looking_at(at + Vec3::Y * (0.95 + (up - 1.3).clamp(-0.2, 0.6) * (1.0 / far.max(0.5)).min(1.0)), Vec3::Y);
+                })
+                .after(crate::player::Following)
+                .before(bevy::transform::TransformSystems::Propagate),
+            );
+        }
+        if let Ok(hits) = std::env::var("BUMM_HIT") {
+            let mut hits: Vec<(f32, f32)> = hits.split(',').filter_map(|h| h.split_once(':')).filter_map(|(at, much)| Some((at.trim().parse().ok()?, much.trim().parse().ok()?))).collect();
+            let mut who: Option<Entity> = None;
+            app.add_systems(Update, move |time: Res<Time<Virtual>>, foes: Query<(Entity, &Foe, &Transform)>, mut hurts: MessageWriter<Hurt>| {
+                who = who.or_else(|| {
+                    let mut all: Vec<Entity> = foes.iter().map(|f| f.0).collect();
+                    all.sort();
+                    all.get(first).copied()
+                });
+                let Some((body, foe, at)) = who.and_then(|w| foes.get(w).ok()) else { return };
+                while hits.first().is_some_and(|h| time.elapsed_secs() >= h.0) {
+                    let push = Quat::from_rotation_y(foe.yaw) * Vec3::new(1.0, 0.0, 3.0);
+                    hurts.write(Hurt { body, part: body, amount: hits.remove(0).1, push, at: at.translation + Vec3::Y * 0.4, by: None, how: How::Bullet });
+                }
+            });
         }
         if let Some([seconds]) = floats::<1>("BUMM_BENCH") {
             app.insert_resource(Bench { seconds, frames: Vec::new(), busy: Vec::new(), began: Instant::now(), steps: 0, stepped: 0.0, step: Instant::now() })
@@ -194,18 +268,30 @@ struct Shots {
     taken: usize,
 }
 
+impl Shots {
+    fn file(&self, k: usize) -> String {
+        if k == 0 { self.path.clone() } else { self.path.replace(".png", &format!("-{}.png", k + 1)) }
+    }
+}
+
 fn shoot(mut commands: Commands, time: Res<Time<Virtual>>, mut shots: ResMut<Shots>, mut exit: MessageWriter<AppExit>, mut done: Local<u32>) {
     let t = time.elapsed_secs();
     if shots.at.get(shots.taken).is_some_and(|at| t >= *at) {
+        let path = shots.file(shots.taken);
         shots.taken += 1;
-        let path = if shots.taken == 1 { shots.path.clone() } else { shots.path.replace(".png", &format!("-{}.png", shots.taken)) };
+        // An old one would look as if this one were done.
+        let _ = std::fs::remove_file(&path);
         commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
     }
-    // A while for the last one to be written.
+    // They are written by threads that may have other things to do.
     if shots.taken == shots.at.len() {
         *done += 1;
-        if *done > 90 {
+        let written = (0..shots.taken).all(|k| std::fs::metadata(shots.file(k)).is_ok_and(|f| f.len() > 0));
+        if written && *done > 30 {
             exit.write(AppExit::Success);
+        } else if *done > 3000 {
+            error!("BUMM_SHOT: the pictures were not written");
+            exit.write(AppExit::error());
         }
     }
 }

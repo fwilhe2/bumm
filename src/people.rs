@@ -8,7 +8,7 @@
 //! long as there are none, or a body is not ready yet, one sees the soldier
 //! made of clay. `BUMM_PEOPLE=clay` leaves it at that.
 
-use std::f32::consts::PI;
+use std::{collections::BTreeMap, f32::consts::PI};
 
 use bevy::{asset::io::file::FileAssetReader, prelude::*, time::TimeSystems};
 use bevy_human::{
@@ -19,6 +19,7 @@ use bevy_human::{
 use crate::{
     figure::{self, ARMS, BODY, CHEST, GUN, HEAD, LEGS, MAGAZINE, PELVIS},
     foes::{Acting, Dressed, Fallen, Foe, Limb, Manner, Zone},
+    harm::Hurt,
     look::{Drawn, Faraway},
     player::Player,
     walker::Walker,
@@ -30,6 +31,10 @@ const RECIPES: [&str; 4] = [
     include_str!("../assets/humans/cem.human.json"),
     include_str!("../assets/humans/dirk.human.json"),
 ];
+
+/// One level of detail for everybody, near or far: to make another one takes
+/// a core of a small computer for seconds, each time.
+const LEVEL: HumanLodLevel = HumanLodLevel::L1;
 
 pub struct PeoplePlugin;
 
@@ -57,9 +62,15 @@ impl Plugin for PeoplePlugin {
         app.insert_resource(registry.with_clip_limit(200).with_skin_memory(0))
             .insert_resource(HumanResourceLimits { max_active_builds: 1, ..default() })
             .insert_resource(HumanDiskCache::new("cache/humans", 1 << 30))
+            // Until somebody is done there is the clay: no simple form too.
+            .insert_resource(HumanProgressive(false))
+            // `hold` bends what the clips say, so that has to be new in
+            // every frame.
+            .insert_resource(HumanLodSettings { pose_hz: [0.0; 3], prefetch: false, ..default() })
             .insert_resource(Cast { recipes, next: 0, ways: [calm(), alert(), low()] })
             .add_plugins((HumanPlugin, HumanGamePlugin))
-            .add_systems(Update, (enter, dress, steer, collapse, leave).chain().after(Acting))
+            .add_systems(Startup, model)
+            .add_systems(Update, (enter, dress, steer, wince, feel, collapse, leave).chain().after(Acting))
             .add_systems(PostUpdate, (hold, lie).in_set(HumanPlaybackSet::Ik));
         // On a picture everybody is whole.
         if crate::tools::watched() {
@@ -78,11 +89,18 @@ struct Cast {
 /// A body, on the root that the plugin puts the skeleton under.
 #[derive(Component)]
 enum Person {
+    /// Nobody's, and never seen: as long as there is one of each, whoever
+    /// comes later looks like that at once.
+    Model,
     /// Whose it is.
     Of(Entity),
     /// Fallen: joints, each with the piece it goes with and its place there.
     Down(Vec<(usize, Entity, Transform)>),
 }
+
+/// What their face shows now.
+#[derive(Component, Default)]
+struct Mood(BTreeMap<String, f32>);
 
 /// How the parts of [`figure::BODY`] sit on the skeleton: which joint, and
 /// the part's frame as the joint sees it.
@@ -131,7 +149,84 @@ fn low() -> HumanMotionSet {
         .without(LocomotionRole::Sprint)
 }
 
-/// Everybody new gets a body, which takes a while to be made.
+/// One of each, right at the start: to be made takes them a while.
+fn model(mut commands: Commands, cast: Res<Cast>) {
+    for recipe in &cast.recipes {
+        commands.spawn((Name::new("Model"), Person::Model, HumanRequest::from_recipe(recipe.clone()), HumanCharacter::npc(), HumanLod::Fixed(LEVEL), Transform::from_xyz(0.0, -500.0, 0.0), Visibility::Hidden));
+    }
+}
+
+/// How hits throw them about, over whatever their legs do.
+const HITS: [&str; 5] = ["Hit_Head", "Hit_Chest", "Hit_Stomach", "Hit_Shoulder_L", "Hit_Shoulder_R"];
+
+fn winces() -> HumanActionSet {
+    HITS.into_iter().fold(HumanActionSet::new(), |set, name| set.with(HumanAction::ual(name, name).with_fades(0.05, 0.22).with_rate(1.25)))
+}
+
+/// Where it hit them, they feel it.
+fn wince(mut hurts: MessageReader<Hurt>, foes: Query<&Transform, With<Foe>>, zones: Query<&Zone>, mut people: Query<(&Person, &mut HumanActions, &HumanActionClips)>) {
+    for hurt in hurts.read() {
+        let Ok(at) = foes.get(hurt.body) else { continue };
+        let Some((_, mut actions, clips)) = people.iter_mut().find(|(p, ..)| matches!(p, Person::Of(foe) if *foe == hurt.body)) else { continue };
+        let own = at.rotation.inverse() * (hurt.at - at.translation);
+        let what = match zones.get(hurt.part) {
+            Ok(Zone::Head) => HITS[0],
+            Ok(Zone::Legs) => HITS[2],
+            _ if own.x < -0.09 => HITS[3],
+            _ if own.x > 0.09 => HITS[4],
+            _ if own.y < 0.15 => HITS[2],
+            _ => HITS[1],
+        };
+        if hurt.amount > 1.0 && clips.is_ready(what) {
+            let _ = actions.play(what);
+        }
+    }
+}
+
+/// What they think of it, by units of the face.
+const FACES: [&[(&str, f32)]; 4] = [
+    &[],
+    // Something was there. Somebody is. It hurts.
+    &[("LeftBrowDown", 0.35), ("RightBrowDown", 0.35), ("LeftLowerLidUp", 0.25), ("RightLowerLidUp", 0.25), ("LipsPress", 0.3)],
+    &[("LeftBrowDown", 0.9), ("RightBrowDown", 0.9), ("NoseWrinkler", 0.45), ("LeftLowerLidUp", 0.6), ("RightLowerLidUp", 0.6), ("JawDrop", 0.12), ("LeftUpperLipUp", 0.35), ("RightUpperLipUp", 0.35)],
+    &[("LeftBrowDown", 0.7), ("RightBrowDown", 0.7), ("LeftUpperLidClosed", 0.8), ("RightUpperLidClosed", 0.8), ("NoseWrinkler", 0.8), ("JawDrop", 0.4), ("LeftUpperLipUp", 0.7), ("RightUpperLipUp", 0.7)],
+];
+/// Nothing any more: the lids sink, the jaw drops.
+const GONE: &[(&str, f32)] = &[("LeftUpperLidClosed", 0.72), ("RightUpperLidClosed", 0.60), ("JawDrop", 0.30)];
+
+fn feel(time: Res<Time>, foes: Query<&Foe>, mut people: Query<(&Person, &mut HumanFacialPose, &mut Mood)>) {
+    let ease = 1.0 - (-7.0 * time.delta_secs()).exp();
+    for (person, mut face, mut mood) in &mut people {
+        let to = match person {
+            Person::Model => continue,
+            Person::Down(_) => GONE,
+            Person::Of(foe) => match foes.get(*foe) {
+                Ok(foe) if foe.stun > 0.0 => FACES[3],
+                Ok(foe) if foe.engaged > 0.0 => FACES[2],
+                Ok(foe) if foe.last.is_some() || foe.notice > 0.12 => FACES[1],
+                _ => FACES[0],
+            },
+        };
+        let wanted: BTreeMap<String, f32> = to.iter().map(|(unit, much)| (unit.to_string(), *much)).collect();
+        if mood.0 == wanted {
+            continue;
+        }
+        for unit in wanted.keys() {
+            mood.0.entry(unit.clone()).or_default();
+        }
+        for (unit, now) in &mut mood.0 {
+            let to = wanted.get(unit).copied().unwrap_or(0.0);
+            *now += (to - *now) * ease;
+            if (*now - to).abs() < 0.01 {
+                *now = to;
+            }
+        }
+        mood.0.retain(|unit, now| *now != 0.0 || wanted.contains_key(unit));
+        face.layer.set_values(mood.0.clone());
+    }
+}
+
+/// Everybody new gets a body.
 fn enter(mut commands: Commands, mut cast: ResMut<Cast>, foes: Query<(Entity, &Transform), Added<Foe>>) {
     for (foe, at) in &foes {
         let who = cast.next;
@@ -139,10 +234,13 @@ fn enter(mut commands: Commands, mut cast: ResMut<Cast>, foes: Query<(Entity, &T
         commands.spawn((
             Name::new("Person"),
             Person::Of(foe),
+            Mood::default(),
             HumanRequest::from_recipe(cast.recipes[who % cast.recipes.len()].clone()),
             HumanCharacter::npc().with_motion(HumanMotionSettings { response: 0.08, ..HumanMotionSettings::NPC }),
             cast.ways[0].clone(),
+            winces(),
             HumanFaceMotion { seed: Some(who as u32), ..default() },
+            HumanLod::Fixed(LEVEL),
             *at,
         ));
     }
@@ -176,13 +274,13 @@ fn dress(
     }
 }
 
-/// The game stands still until all bodies are done; `controls` lets it run
-/// again.
-fn wait(mut time: ResMut<Time<Virtual>>, people: Query<Option<&HumanStage>, With<Person>>, mut failed: MessageReader<HumanFailed>, mut given_up: Local<bool>) {
-    *given_up |= failed.read().count() > 0;
-    if !*given_up && people.iter().any(|stage| stage != Some(&HumanStage::Complete)) {
-        time.pause();
+/// The game stands still until all bodies are done.
+fn wait(mut time: ResMut<Time<Virtual>>, people: Query<Option<&HumanStage>, With<Person>>, mut failed: MessageReader<HumanFailed>, mut over: Local<bool>) {
+    if *over {
+        return;
     }
+    *over = failed.read().count() > 0 || people.iter().all(|stage| stage == Some(&HumanStage::Complete)) && !people.is_empty();
+    if *over { time.unpause() } else { time.pause() }
 }
 
 /// Measures the body as it was made, upright with its arms out.
@@ -414,6 +512,7 @@ fn lie(people: Query<(Entity, &Person, &HumanSkeleton)>, mut all: Query<&mut Tra
 fn leave(mut commands: Commands, people: Query<(Entity, &Person)>, there: Query<()>) {
     for (root, person) in &people {
         let stays = match person {
+            Person::Model => true,
             Person::Of(foe) => there.contains(*foe),
             Person::Down(ties) => ties.first().is_some_and(|(_, piece, _)| there.contains(*piece)),
         };

@@ -16,13 +16,15 @@ use crate::{
     items,
     look::{Drawn, Finish, Model},
     mission::Mission,
-    player::Player,
+    player::{Begin, Player},
     props::Loose,
     shapes::Shape,
     sound::{Play, Sound},
     tools::Dice,
     tuning::Tuning,
     walker::{Walker, Walking},
+    ways::{Surveying, Ways},
+    wits::{self, Cover},
 };
 
 /// Where foes stand guard.
@@ -51,7 +53,7 @@ impl Default for Post {
 pub struct Foe {
     pub health: f32,
     pub post: Vec3,
-    leash: f32,
+    pub leash: f32,
     /// Where they look, and how fast that turns, rad and rad/s.
     pub yaw: f32,
     spin: f32,
@@ -62,20 +64,38 @@ pub struct Foe {
     pub notice: f32,
     /// Where the player was last, and how long ago.
     pub last: Option<(Vec3, f32)>,
-    goal: Vec3,
-    think: f32,
+    pub goal: Vec3,
+    /// s until they make up their minds again.
+    pub think: f32,
     /// How far off they aim, degrees.
-    error: f32,
+    pub error: f32,
     wander: Vec2,
     burst: u32,
-    cool: f32,
+    pub cool: f32,
     rounds: u32,
-    /// Seconds left of changing the magazine.
-    reload: f32,
-    side: f32,
-    /// Thrown by the last hit.
+    /// Until the new magazine is in, s.
+    pub reload: f32,
+    pub side: f32,
+    /// What hits have added to their speed, m/s.
     push: Vec3,
-    dice: Dice,
+    /// s of the fight still in them; of being thrown off by a hit; of
+    /// running from a grenade; of throwing one.
+    pub engaged: f32,
+    pub stun: f32,
+    pub flees: f32,
+    pub toss: f32,
+    /// How fast the grenade leaves the hand, and where.
+    pub throws: Option<(Vec3, Vec3)>,
+    pub nades: u32,
+    pub cover: Option<Cover>,
+    /// The corners on the way to the goal, and what goal that was.
+    path: Vec<Vec3>,
+    bound: Vec3,
+    /// For how long they have not got on.
+    stuck: f32,
+    /// The last footstep heard.
+    steps: f32,
+    pub dice: Dice,
 }
 
 /// A part that bullets hit.
@@ -148,7 +168,7 @@ pub struct Manner {
 
 /// A dead one's body, by when it fell.
 #[derive(Component)]
-struct Corpse(f32);
+pub struct Corpse(f32);
 
 /// When it is settled how everybody holds themselves.
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
@@ -159,7 +179,8 @@ pub struct FoesPlugin;
 impl Plugin for FoesPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<Fallen>()
-            .add_systems(FixedUpdate, (post, see, act).chain().before(Walking).before(Shooting))
+            .init_resource::<wits::Squad>()
+            .add_systems(FixedUpdate, (post, see, wits::think, act).chain().after(Surveying).before(Walking).before(Shooting))
             .add_systems(FixedUpdate, suffer.after(Harming))
             .add_systems(Update, (animate.in_set(Acting), clear));
     }
@@ -191,6 +212,17 @@ pub fn spawn(commands: &mut Commands, at: Vec3, health: f32, seed: u32) -> Entit
         reload: 0.0,
         side: 1.0,
         push: Vec3::ZERO,
+        engaged: 0.0,
+        stun: 0.0,
+        flees: 0.0,
+        toss: 0.0,
+        throws: None,
+        nades: 1,
+        cover: None,
+        path: Vec::new(),
+        bound: Vec3::INFINITY,
+        stuck: 0.0,
+        steps: 0.0,
         dice,
     };
     let body = (Name::new("Foe"), Loose, foe, Manner::default(), walker.collider(), Transform::from_translation(at + Vec3::Y * 0.92), walker, Layer::foe(), Solid::of(Surface::Flesh), Visibility::default());
@@ -235,12 +267,19 @@ fn post(mut commands: Commands, time: Res<Time>, tuning: Res<Tuning>, mission: R
     }
 }
 
-fn see(time: Res<Time>, tuning: Res<Tuning>, space: SpatialQuery, solids: Query<&Solid>, mut noises: MessageReader<Noise>, mut plays: MessageWriter<Play>, players: Query<(&Player, &Walker, &Transform), Without<Foe>>, mut foes: Query<(&mut Foe, &Transform)>) {
+fn see(mut begun: Local<bool>, mission: Res<Mission>, begin: Res<Begin>, time: Res<Time>, tuning: Res<Tuning>, space: SpatialQuery, solids: Query<&Solid>, mut noises: MessageReader<Noise>, mut plays: MessageWriter<Play>, players: Query<(&Player, &Walker, &Transform), Without<Foe>>, mut foes: Query<(&mut Foe, &Transform)>) {
     let dt = time.delta_secs();
     let heard: Vec<Noise> = noises.read().copied().collect();
     let Ok((player, walker, at)) = players.single() else { return };
     let eye = player.eye(walker, at.translation);
     let spec = &tuning.foes;
+    // Whoever has just come, or come back, may look about first: the first
+    // step or noise is where it begins.
+    if player.dead.is_some() || mission.time < 0.5 {
+        *begun = false;
+    } else if begin.at.xz().distance(at.translation.xz()) > 1.5 || heard.iter().any(|n| n.at.distance(eye) < 1.5) {
+        *begun = true;
+    }
     let mut alarm = None;
     for (mut foe, transform) in &mut foes {
         if let Some((_, age)) = &mut foe.last {
@@ -258,14 +297,16 @@ fn see(time: Res<Time>, tuning: Res<Tuning>, space: SpatialQuery, solids: Query<
         let far = to.length();
         let ahead = Quat::from_rotation_y(foe.yaw) * Vec3::NEG_Z;
         let cone = if foe.notice > 0.5 { -0.2 } else { 0.35 };
-        let clear = player.dead.is_none()
+        let clear = *begun
+            && player.dead.is_none()
             && far < spec.sight
             && (to.dot(ahead) > cone * far || far < 2.5)
             && Dir3::new(to).is_ok_and(|dir| space.cast_ray_predicate(from, dir, far, true, &Layer::opaque(), &|e| solids.get(e).map_or(true, |s| s.surface != Surface::Glass)).is_none());
         if clear {
             let before = foe.notice;
-            // Far away, or crouching, one takes longer to be made out.
-            let rate = (1.4 - far / spec.sight) * if walker.crouched() > 0.5 { 0.6 } else { 1.0 };
+            // Far away, or crouching, one takes longer to be made out,
+            // and so does whoever suspects nothing.
+            let rate = (1.4 - far / spec.sight) * if walker.crouched() > 0.5 { 0.6 } else { 1.0 } * if foe.last.is_none() && far > 8.0 { 0.55 } else { 1.0 };
             foe.notice = (before + dt * rate / spec.reaction.max(0.05)).min(1.0);
             if foe.notice >= 1.0 {
                 if before < 1.0 {
@@ -277,7 +318,10 @@ fn see(time: Res<Time>, tuning: Res<Tuning>, space: SpatialQuery, solids: Query<
                 foe.last = Some((eye, 0.0));
             }
         } else {
-            foe.notice = (foe.notice - dt * 0.5).max(0.0);
+            // Down behind cover one still knows who is on the other side.
+            if foe.cover.is_none_or(|c| c.up) {
+                foe.notice = (foe.notice - dt * 0.5).max(0.0);
+            }
             for noise in &heard {
                 if noise.at.distance(from) < noise.reach * spec.hearing && foe.last.is_none_or(|(_, age)| age > 1.0) {
                     foe.last = Some((noise.at, 1.0));
@@ -300,7 +344,9 @@ fn see(time: Res<Time>, tuning: Res<Tuning>, space: SpatialQuery, solids: Query<
 fn act(
     time: Res<Time>,
     tuning: Res<Tuning>,
+    ways: Res<Ways>,
     space: SpatialQuery,
+    solids: Query<&Solid>,
     mut bullets: ResMut<Bullets>,
     mut fired: MessageWriter<Fired>,
     mut noises: MessageWriter<Noise>,
@@ -310,64 +356,71 @@ fn act(
     let dt = time.delta_secs();
     let spec = &tuning.foes;
     let gun = &tuning.guns[CARBINE];
+    let mut shooting = foes.iter().filter(|f| f.1.burst > 0).count() as u32;
     for (me, mut foe, mut walker, mut transform) in &mut foes {
         let foe = &mut *foe;
         let here = transform.translation;
-        foe.think -= dt;
         foe.cool -= dt;
-        let fights = foe.notice >= 1.0 || (foe.notice > 0.3 && foe.last.is_some_and(|(_, age)| age < 1.5));
-        if foe.think <= 0.0 {
-            foe.side = if foe.dice.unit() < 0.5 { -1.0 } else { 1.0 };
-            foe.goal = match foe.last {
-                Some((seen, _)) if fights => {
-                    // Not closer than ten metres, and never still for long.
-                    let toward = (seen - here).with_y(0.0).normalize_or_zero();
-                    let step = if seen.distance(here) > 24.0 { 5.0 } else if seen.distance(here) < 9.0 { -4.0 } else { 0.0 };
-                    here + toward * step + Vec3::new(-toward.z, 0.0, toward.x) * foe.side * (2.0 + 4.0 * foe.dice.unit())
-                }
-                Some((seen, _)) => seen,
-                None => {
-                    let off = foe.dice.disc() * 7.0;
-                    foe.post + Vec3::new(off.x, 0.0, off.y)
-                }
-            };
-            foe.goal = foe.post + (foe.goal - foe.post).with_y(0.0).clamp_length_max(spec.leash.min(foe.leash));
-            foe.think = if fights { 1.0 + 1.6 * foe.dice.unit() } else { 3.0 + 5.0 * foe.dice.unit() };
-            walker.crouch = fights && foe.dice.unit() < spec.care * 0.6;
-        }
+        let fights = foe.engaged > 0.0;
 
-        // Round what is in the way: the clearest of a few directions.
-        let to = (foe.goal - here).with_y(0.0);
+        // The way there, corner by corner; up on something, straight.
+        if foe.bound.distance(foe.goal) > 0.5 {
+            foe.bound = foe.goal;
+            let feet = walker.feet(here);
+            foe.path = if feet.y < 0.5 && foe.post.y < 0.5 { ways.path(feet, foe.goal).unwrap_or_else(|| vec![foe.goal]) } else { vec![foe.goal] };
+        }
+        while foe.path.len() > 1 && (foe.path[0] - here).with_y(0.0).length() < 0.45 {
+            foe.path.remove(0);
+        }
+        let on = foe.path.first().copied().unwrap_or(foe.goal);
+        let to = (on - here).with_y(0.0);
+        let left = to.length() + foe.path.windows(2).map(|w| w[0].distance(w[1])).sum::<f32>();
+        // To cover, or away, one runs, and does not shoot meanwhile.
+        let rushes = foe.flees > 0.0 || (foe.cover.is_some() && left > 2.5);
         // Aiming, one does not run.
-        let pace = if foe.last.is_none() || walker.crouch { spec.pace } else if fights { spec.run.min(spec.pace * 1.5) } else { spec.run };
+        let pace = if rushes { spec.run * 1.25 } else if foe.last.is_none() || walker.crouch { spec.pace } else if fights { spec.run.min(spec.pace * 1.5) } else { spec.run };
+        let pace = pace * if foe.stun > 0.0 { 0.35 } else { 1.0 };
+        let near = if foe.cover.is_some() || foe.path.len() > 1 { 0.25 } else { 0.7 };
         let mut wish = Vec3::ZERO;
-        if to.length() > 0.7 {
+        if to.length() > near {
             let way = to.normalize();
             let shape = Collider::sphere(0.28);
             let around = SpatialQueryFilter::from_mask([Layer::Static, Layer::Prop, Layer::Foe]).with_excluded_entities([me]);
+            let far = 2.2f32.min(to.length() + 0.3);
             let mut best = -1.0;
             for turn in [0.0, 0.5, -0.5, 1.0, -1.0, 1.6, -1.6] {
                 let dir = Quat::from_rotation_y(turn * foe.side) * way;
-                let free = space.cast_shape(&shape, here - Vec3::Y * 0.2, Quat::IDENTITY, Dir3::new(dir).unwrap_or(Dir3::X), &ShapeCastConfig::from_max_distance(2.2), &around).map_or(2.2, |h| h.distance);
+                let free = space.cast_shape(&shape, here - Vec3::Y * 0.2, Quat::IDENTITY, Dir3::new(dir).unwrap_or(Dir3::X), &ShapeCastConfig::from_max_distance(far), &around).map_or(far, |h| h.distance);
                 let good = free * (0.55 + 0.45 * dir.dot(way));
                 if good > best + 0.05 {
                     (best, wish) = (good, dir);
                 }
             }
-            if best < 0.25 {
-                foe.think = foe.think.min(0.2);
-            }
         }
         // Off gently, and slower toward where they stop.
-        let wanted = wish * pace * (to.length() / 1.2).clamp(0.35, 1.0);
-        let more = if wanted.length() > foe.going.length() { 5.0 } else { 9.0 };
+        let wanted = wish * pace * (left / 1.2).clamp(0.35, 1.0);
+        let more = if wanted.length() > foe.going.length() { 7.0 } else { 9.0 };
         foe.going += (wanted - foe.going).clamp_length_max(more * dt);
         walker.wish = foe.going;
+        if walker.grounded && walker.paces - foe.steps >= 1.0 {
+            foe.steps = walker.paces.floor();
+            let under = walker.ground.and_then(|(e, _)| solids.get(e).ok()).map_or(Surface::Concrete, |s| s.surface);
+            let speed = walker.velocity.with_y(0.0).length();
+            plays.write(Play::at(Sound::Step(under), walker.feet(here)).gain(if walker.crouched() > 0.5 { 0.10 } else { 0.14 + 0.09 * speed }).pitch(0.88 + 0.1 * foe.dice.unit()));
+        }
         if foe.push != Vec3::ZERO {
             walker.velocity += std::mem::take(&mut foe.push);
         }
+        // Whoever does not get on tries something else.
+        foe.stuck = if wish != Vec3::ZERO && walker.velocity.with_y(0.0).length() < 0.25 * pace { foe.stuck + dt } else { 0.0 };
+        if foe.stuck > 1.0 {
+            (foe.stuck, foe.bound, foe.cover) = (0.0, Vec3::INFINITY, None);
+            foe.think = foe.think.min(0.1);
+        }
 
         let look = match foe.last {
+            // Away from it, or far to go: they look where they run.
+            Some(_) if rushes && wish != Vec3::ZERO => wish,
             Some((seen, _)) => (seen - here).with_y(0.0),
             None => wish,
         };
@@ -392,11 +445,23 @@ fn act(
         foe.reload = (foe.reload - dt).max(0.0);
 
         // Fire, in bursts, and the longer the better aimed.
-        if foe.notice < 1.0 {
+        let Some((seen, age)) = foe.last.filter(|_| fights) else {
+            foe.burst = 0;
             continue;
+        };
+        // Whom they have just lost they still shoot after, less well.
+        let sure = foe.notice >= 1.0 && age < 0.8;
+        foe.error += (if sure { spec.best } else { spec.best + 2.5 } - foe.error) * (1.0 - (-spec.settle * dt).exp());
+        let ducks = foe.cover.is_some_and(|c| !c.up) || (foe.cover.is_some() && walker.crouched() > 0.4);
+        if rushes || ducks || foe.stun > 0.0 || foe.toss > 0.0 || age > 3.0 {
+            foe.burst = 0;
+            // Down there is time for a new magazine.
+            if ducks && foe.rounds < 12 && foe.reload <= 0.0 {
+                foe.rounds = 0;
+            } else {
+                continue;
+            }
         }
-        let Some((seen, _)) = foe.last else { continue };
-        foe.error += (spec.best - foe.error) * (1.0 - (-spec.settle * dt).exp());
         if foe.cool > 0.0 {
             continue;
         }
@@ -409,11 +474,25 @@ fn act(
             continue;
         }
         if foe.burst == 0 {
+            // They take turns.
+            if shooting >= spec.at_once.max(1) {
+                foe.cool = 0.25 + 0.3 * foe.dice.unit();
+                continue;
+            }
+            shooting += 1;
             foe.burst = 1 + (foe.dice.unit() * spec.burst.max(1) as f32) as u32;
             foe.wander = foe.dice.disc();
         }
         let muzzle = walker.feet(here) + transform.rotation * figure::muzzle(walker.crouched().clamp(0.0, 1.0), foe.pitch);
         let aim = Transform::from_translation(muzzle).looking_at(seen - Vec3::Y * 0.25, Vec3::Y).rotation;
+        // Not through a friend, nor into what they stand behind.
+        let ahead = Dir3::new(aim * Vec3::NEG_Z).unwrap_or(Dir3::NEG_Z);
+        let friends = SpatialQueryFilter::from_mask(Layer::Foe).with_excluded_entities([me]);
+        let still = SpatialQueryFilter::from_mask(Layer::Static);
+        if space.cast_ray(muzzle, ahead, muzzle.distance(seen), true, &friends).is_some() || space.cast_ray(muzzle, ahead, 2.5f32.min(muzzle.distance(seen)), true, &still).is_some() {
+            (foe.burst, foe.cool) = (0, 0.3);
+            continue;
+        }
         let off = (foe.wander * 0.7 + foe.dice.disc() * 0.5) * foe.error.to_radians();
         let aim = aim * Quat::from_euler(EulerRot::YXZ, off.x, off.y, 0.0);
         gun.shoot(&mut bullets, &mut foe.dice, me, muzzle, aim, 0.1, tuning.world.gravity, foe.rounds.is_multiple_of(3));
@@ -437,6 +516,8 @@ fn suffer(mut commands: Commands, mut down: MessageWriter<Fallen>, time: Res<Tim
         foe.health -= hurt.amount * zone;
         foe.push += hurt.push / 80.0;
         foe.error = (foe.error + 2.0).min(12.0);
+        foe.stun = foe.stun.max((hurt.amount / 60.0).clamp(0.0, 0.7));
+        foe.burst = 0;
         if hurt.amount > 1.0
             && foe.last.is_none()
             && let Some(player) = players.iter().next()
@@ -603,6 +684,9 @@ fn animate(
         if speed > 0.35 {
             let to = (-way.x).atan2(way.y);
             let to = if to.abs() < 1.95 { to.clamp(-1.0, 1.0) } else { (to - PI * to.signum()).clamp(-0.7, 0.7) };
+            // Real legs know how to walk aside and backward: behind the gun
+            // they stay under the chest.
+            let to = if dressed { to * (1.0 - 0.75 * m.raised) } else { to };
             off += (to - off) * ease(7.0);
             m.turning = false;
         } else {
@@ -620,7 +704,7 @@ fn animate(
 
         // The gun comes up when there is somebody to aim at.
         let alert = foe.notice > 0.45 || foe.last.is_some_and(|(_, age)| age < 7.0);
-        let to = if !alert { 0.0 } else if foe.notice < 0.9 && speed > 2.5 { 0.35 } else { 1.0 };
+        let to = if !alert { 0.0 } else if speed > 2.6 { 0.35 } else { 1.0 };
         m.raised += (to - m.raised) * ease(if to > m.raised { 7.0 } else { 2.5 });
         m.kick *= 1.0 - ease(16.0);
         m.flung += (-m.flinch * 150.0 - m.flung * 15.0) * dt.min(0.03);
@@ -650,6 +734,7 @@ fn animate(
             raised: m.raised,
             look: m.look,
             reload: (foe.reload > 0.0).then_some(1.0 - foe.reload / RELOAD),
+            toss: (foe.toss > 0.0).then_some(1.0 - foe.toss / wits::TOSS),
             kick: m.kick,
             flinch: m.flinch,
             time: now + foe.post.x,

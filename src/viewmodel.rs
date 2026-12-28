@@ -25,7 +25,7 @@ use crate::{
 const SMALL: f32 = 0.33;
 
 #[derive(Component)]
-struct Hands;
+pub struct Hands;
 
 #[derive(Component)]
 struct Slot(usize);

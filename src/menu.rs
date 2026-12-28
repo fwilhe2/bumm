@@ -44,7 +44,7 @@ const HELP: &str = "                 mouse + keys      keys alone         Xbox p
 
  5 is the lifter: aim pulls and holds, fire throws.
  In the yard B puts a thing down and V chooses which (D-pad up, down).
- F1 numbers to play with   F5 start the place again   F11 full screen
+ F1 numbers to play with   F2 how well it is drawn   F5 start the place again   F11 full screen
  O another sky             M no sound";
 
 #[derive(Component)]

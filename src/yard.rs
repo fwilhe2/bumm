@@ -12,6 +12,7 @@ use crate::{
     mission::{Place, Scenery, Travel},
     player::Player,
     props::{self, Kind, Loose},
+    scenery::{Wear, beside, slab},
     shapes::{Shape, srgb},
     tuning::Tuning,
     walker::Walker,
@@ -71,7 +72,8 @@ fn build(c: &mut Commands) {
     fixed(c, at(0.0, -0.485, 12.0), Vec3::new(30.0, 1.0, 26.0), 0.0, Finish::Concrete, grey, Surface::Concrete);
     fixed(c, at(35.0, -0.488, -14.0), Vec3::new(14.0, 1.0, 84.0), 0.0, Finish::Tarmac, srgb(0.3, 0.3, 0.3), Surface::Concrete);
     for (x, z, w, d) in [(0.0, -60.0, 120.5, 0.5), (0.0, 35.0, 120.5, 0.5), (-60.0, -12.5, 0.5, 95.0), (60.0, -12.5, 0.5, 95.0)] {
-        fixed(c, at(x, 2.0, z), Vec3::new(w, 4.0, d), 0.03, Finish::Brick, srgb(0.60, 0.36, 0.28), Surface::Concrete);
+        let (place, size) = (at(x, 2.0, z), Vec3::new(w, 4.0, d));
+        built(c, place, size, Finish::Brick, slab(place.translation, size, srgb(0.60, 0.36, 0.28), Wear::Wall, &|p| p.y), Surface::Concrete);
         fixed(c, at(x, 4.08, z), Vec3::new(w + 0.1, 0.16, d + 0.14), 0.03, Finish::Concrete, grey, Surface::Concrete);
     }
 
@@ -113,9 +115,8 @@ fn build(c: &mut Commands) {
     }
     // The house, 10 by 8 m, its door to the south.
     let (hx, hz) = (-2.0, -42.0);
-    let mut wall = |x: f32, y: f32, z: f32, w: f32, h: f32, d: f32| {
-        fixed(c, at(hx + x, y, hz + z), Vec3::new(w, h, d), 0.02, Finish::Concrete, pale, Surface::Concrete);
-    };
+    let mut house = Vec::new();
+    let mut wall = |x: f32, y: f32, z: f32, w: f32, h: f32, d: f32| house.push((Vec3::new(hx + x, y, hz + z), Vec3::new(w, h, d)));
     for (y, sill) in [(0.0, false), (3.0, true)] {
         // South: two pieces, and what is over the gap (and under it).
         wall(-3.15, y + 1.4, 4.0, 3.7, 2.8, 0.25);
@@ -143,6 +144,14 @@ fn build(c: &mut Commands) {
     for i in 0..15 {
         let top = 0.2 * (i + 1) as f32;
         wall(-3.95, top / 2.0, 3.0 - 0.36 * i as f32, 1.5, top, 0.36);
+    }
+    // Up to the floor above, without a slit.
+    for (middle, size) in house.iter_mut().filter(|(m, s)| (m.y + s.y / 2.0 - 2.8).abs() < 0.01) {
+        (middle.y, size.y) = (middle.y + 0.1, size.y + 0.2);
+    }
+    let gap = |p: Vec3| house.iter().map(|(middle, size)| beside(p, *middle, *size)).fold(p.y, f32::min);
+    for (middle, size) in &house {
+        built(c, Transform::from_translation(*middle), *size, Finish::Concrete, slab(*middle, *size, pale, Wear::Wall, &gap), Surface::Concrete);
     }
 
     // The guards, all at the far end: the start is out of their sight.

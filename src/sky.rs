@@ -9,7 +9,7 @@ use bevy::{
     asset::RenderAssetUsages,
     camera::Hdr,
     core_pipeline::Skybox,
-    light::{CascadeShadowConfigBuilder, EnvironmentMapLight},
+    light::EnvironmentMapLight,
     pbr::{DistanceFog, FogFalloff},
     post_process::{bloom::Bloom, effect_stack::Vignette},
     prelude::*,
@@ -164,7 +164,6 @@ impl Plugin for SkyPlugin {
 fn light(mut commands: Commands) {
     commands.spawn((
         DirectionalLight { shadow_maps_enabled: true, ..default() },
-        CascadeShadowConfigBuilder { num_cascades: 3, maximum_distance: 110.0, first_cascade_far_bound: 9.0, ..default() }.build(),
     ));
 }
 

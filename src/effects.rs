@@ -45,6 +45,14 @@ enum Stuff {
     Spark,
     /// What stands before a muzzle.
     Star,
+    /// Bits of what was hit; they fall.
+    Chip,
+    /// Sparks that go on glowing while they come down.
+    Ember,
+    /// The air that a blast pushes along.
+    Ring,
+    /// Dust that hangs in the air and is only seen close by.
+    Mote,
 }
 
 /// How many steps a puff fades in: everything in the same step is drawn at
@@ -67,17 +75,18 @@ struct Puff {
 #[derive(Component)]
 struct Streak;
 
+/// How long it still lights, of how long, s, and how bright it began.
 #[derive(Component)]
-struct Flash(f32);
+struct Flash(f32, f32, f32);
 
 #[derive(Resource)]
 struct Kit {
     card: Handle<Mesh>,
     hole: Handle<Mesh>,
     streak: Handle<Mesh>,
-    stuff: [[Handle<StandardMaterial>; STEPS]; 6],
-    /// In steel, in wood, and in everything else.
-    holes: [Handle<StandardMaterial>; 3],
+    stuff: [[Handle<StandardMaterial>; STEPS]; 10],
+    /// In steel, in wood, and in everything else; and what a blast leaves.
+    holes: [Handle<StandardMaterial>; 4],
 }
 
 pub struct EffectsPlugin;
@@ -86,7 +95,7 @@ impl Plugin for EffectsPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<Eject>()
             .add_systems(Startup, prepare)
-            .add_systems(Update, (shots, impacts, blasts, burning, cases, rumble))
+            .add_systems(Update, (shots, impacts, blasts, burning, cases, motes, rumble))
             .add_systems(PostUpdate, (drift, streaks, flashes).before(bevy::transform::TransformSystems::Propagate));
     }
 }
@@ -129,6 +138,20 @@ fn prepare(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materia
         materials.add(StandardMaterial { base_color_texture: Some(image), perceptual_roughness: 0.9, alpha_mode: AlphaMode::Blend, depth_bias: 40.0, ..default() })
     };
     let holes = [hole(Vec3::new(0.70, 0.70, 0.72), 0.15, 211), hole(Vec3::new(0.62, 0.45, 0.28), 0.7, 212), hole(Vec3::new(0.66, 0.63, 0.58), 1.0, 213)];
+    let scorch = images.add(tiling(128, true, |x, y| {
+        let p = round(x, y, 128.0);
+        let a = p.y.atan2(p.x);
+        let rays = 0.72 + 0.5 * (noise(a.cos() * 5.0 + 9.0, a.sin() * 5.0 + 9.0, 0, 215) - 0.5) + 0.35 * (fbm(p.x * 5.0 + 9.0, p.y * 5.0 + 9.0, 0, 4, 216) - 0.5);
+        let c = 0.012 + 0.05 * p.length();
+        [c, c * 0.92, c * 0.85, ((rays - p.length()) * 2.2).clamp(0.0, 0.88) * (1.0 - p.length()).clamp(0.0, 0.2) * 5.0]
+    }));
+    let scorch = materials.add(StandardMaterial { base_color_texture: Some(scorch), perceptual_roughness: 1.0, reflectance: 0.05, alpha_mode: AlphaMode::Blend, depth_bias: 30.0, ..default() });
+    let [steel, wood, stone] = holes;
+    let holes = [steel, wood, stone, scorch];
+    let ring = images.add(tiling(128, true, |x, y| {
+        let r = round(x, y, 128.0).length();
+        [1.0, 1.0, 1.0, (1.0 - ((r - 0.84) / 0.13).abs()).clamp(0.0, 1.0).powi(2) * 0.8 + (r * 0.8).powi(4) * ((0.95 - r) * 8.0).clamp(0.0, 1.0) * 0.15]
+    }));
     let mut look = |color: LinearRgba, texture: &Handle<Image>, add: bool| {
         std::array::from_fn(|step| {
             // The last steps are nearly nothing.
@@ -144,6 +167,10 @@ fn prepare(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materia
         look(LinearRgba::new(9.0, 3.2, 0.7, 0.8), &billow, true),
         look(LinearRgba::new(14.0, 8.0, 3.0, 1.0), &soft, true),
         look(LinearRgba::new(16.0, 9.0, 3.6, 1.0), &star, true),
+        look(LinearRgba::new(0.20, 0.18, 0.15, 1.0), &soft, false),
+        look(LinearRgba::new(22.0, 7.5, 1.6, 1.0), &soft, true),
+        look(LinearRgba::new(0.9, 0.85, 0.75, 0.55), &ring, false),
+        look(LinearRgba::new(0.55, 0.50, 0.42, 0.22), &soft, true),
     ];
     let mut bar = Shape::default();
     bar.cuboid(Transform::IDENTITY, Vec3::ONE, Vec3::ONE);
@@ -158,7 +185,9 @@ fn prepare(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materia
 impl Kit {
     fn puff(&self, commands: &mut Commands, stuff: Stuff, at: Vec3, velocity: Vec3, size: (f32, f32), life: f32) {
         let fall = match stuff {
-            Stuff::Blood | Stuff::Spark => 9.0,
+            Stuff::Blood | Stuff::Spark | Stuff::Chip => 9.0,
+            Stuff::Ember => 6.0,
+            Stuff::Ring | Stuff::Mote => 0.0,
             Stuff::Fire | Stuff::Smoke => -1.2,
             Stuff::Dust => 0.6,
             Stuff::Star => 0.0,
@@ -170,7 +199,7 @@ impl Kit {
     }
 
     fn flash(&self, commands: &mut Commands, at: Vec3, power: f32, last: f32) {
-        commands.spawn((Flash(last), PointLight { color: Color::srgb(1.0, 0.72, 0.38), intensity: power, range: 30.0, shadow_maps_enabled: false, ..default() }, Transform::from_translation(at)));
+        commands.spawn((Flash(last, last, power), PointLight { color: Color::srgb(1.0, 0.72, 0.38), intensity: power, range: 30.0, shadow_maps_enabled: false, ..default() }, Transform::from_translation(at)));
     }
 }
 
@@ -209,6 +238,13 @@ fn impacts(mut commands: Commands, kit: Res<Kit>, places: Query<&GlobalTransform
             };
             kit.puff(&mut commands, stuff, hit.at + out * 0.02, velocity, size, life);
         }
+        // What breaks off flies further than the dust.
+        if matches!(hit.surface, Surface::Concrete | Surface::Dirt | Surface::Wood) {
+            for _ in 0..5 {
+                let size = 0.012 + 0.022 * dice.unit();
+                kit.puff(&mut commands, Stuff::Chip, hit.at + out * 0.03, (out + dice.ball() * 0.7) * (2.0 + 3.5 * dice.unit()), (size, size * 0.8), 0.5 + 0.5 * dice.unit());
+            }
+        }
         if hit.surface == Surface::Flesh || hit.kind == Struck::Glance {
             continue;
         }
@@ -231,7 +267,7 @@ fn impacts(mut commands: Commands, kit: Res<Kit>, places: Query<&GlobalTransform
     }
 }
 
-fn blasts(mut commands: Commands, kit: Res<Kit>, mut blasts: MessageReader<Blast>, mut broke: MessageReader<Broke>, mut eyes: Query<(&mut Eyes, &GlobalTransform)>, mut dice: Local<Dice>) {
+fn blasts(mut commands: Commands, kit: Res<Kit>, space: SpatialQuery, mut burnt: Local<VecDeque<Entity>>, mut blasts: MessageReader<Blast>, mut broke: MessageReader<Broke>, mut eyes: Query<(&mut Eyes, &GlobalTransform)>, mut dice: Local<Dice>) {
     for blast in blasts.read() {
         let s = blast.strength.cbrt();
         for _ in 0..26 {
@@ -240,7 +276,42 @@ fn blasts(mut commands: Commands, kit: Res<Kit>, mut blasts: MessageReader<Blast
             kit.puff(&mut commands, Stuff::Smoke, blast.at + dir * 0.6, dir * 2.5, (1.0 * s, 3.8 * s), 1.4 + 1.4 * dice.unit());
             kit.puff(&mut commands, Stuff::Spark, blast.at, dir * 16.0, (0.09, 0.02), 0.7 * dice.unit());
         }
-        kit.flash(&mut commands, blast.at + Vec3::Y * 0.5, 2_500_000.0 * s, 0.22);
+        // Clods and embers, thrown up and out.
+        for k in 0..46 {
+            let dir = (dice.ball() + Vec3::Y * 0.9).normalize_or(Vec3::Y);
+            let fast = 5.0 + 11.0 * dice.unit();
+            if k % 3 == 0 {
+                kit.puff(&mut commands, Stuff::Ember, blast.at + dir * 0.3, dir * fast * s, (0.055, 0.02), 1.0 + 1.6 * dice.unit());
+            } else {
+                let size = 0.03 + 0.08 * dice.unit();
+                kit.puff(&mut commands, Stuff::Chip, blast.at + dir * 0.3, dir * fast * s, (size, size), 0.9 + 0.9 * dice.unit());
+            }
+        }
+        // Dust that runs along the ground.
+        for k in 0..18 {
+            let out = Quat::from_rotation_y(k as f32 / 18.0 * std::f32::consts::TAU + dice.unit() * 0.3) * Vec3::X;
+            kit.puff(&mut commands, Stuff::Dust, blast.at + out * 0.5 * s, out * (5.0 + 4.0 * dice.unit()) * s + Vec3::Y * 0.4, (0.5 * s, 2.6 * s), 0.9 + 0.9 * dice.unit());
+        }
+        // The column that stays when all is over.
+        for k in 0..9 {
+            let up = k as f32 / 9.0;
+            kit.puff(&mut commands, Stuff::Smoke, blast.at + Vec3::Y * up * 1.2 + dice.ball() * 0.4 * s, Vec3::Y * (0.8 + 2.2 * up) + dice.ball() * 0.4, (1.1 * s, 3.4 * s), 3.0 + 2.5 * dice.unit());
+        }
+        kit.puff(&mut commands, Stuff::Ring, blast.at + Vec3::Y * 0.2, Vec3::ZERO, (0.6 * s, 11.0 * s), 0.24);
+        kit.puff(&mut commands, Stuff::Spark, blast.at + Vec3::Y * 0.3, Vec3::ZERO, (4.5 * s, 2.0 * s), 0.09);
+        kit.flash(&mut commands, blast.at + Vec3::Y * 0.5, 4_000_000.0 * s, 0.35);
+        // The ground remembers.
+        if let Some(hit) = space.cast_ray(blast.at + Vec3::Y * 0.2, Dir3::NEG_Y, 1.6, true, &SpatialQueryFilter::from_mask(Layer::Static)) {
+            let at = blast.at + Vec3::Y * (0.2 - hit.distance + 0.012);
+            let turn = Quat::from_rotation_y(dice.unit() * std::f32::consts::TAU) * Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+            let size = 3.4 * s * (0.85 + 0.3 * dice.unit());
+            burnt.push_back(commands.spawn((crate::props::Loose, Mesh3d(kit.hole.clone()), MeshMaterial3d(kit.holes[3].clone()), Transform::from_translation(at).with_rotation(turn).with_scale(Vec3::splat(size)), NotShadowCaster)).id());
+            if burnt.len() > 24
+                && let Some(old) = burnt.pop_front()
+            {
+                commands.entity(old).try_despawn();
+            }
+        }
         for (mut eyes, at) in &mut eyes {
             eyes.shake = (eyes.shake + 1.2 * s / (1.0 + at.translation().distance(blast.at) / 6.0)).min(1.0);
         }
@@ -274,6 +345,15 @@ fn burning(mut commands: Commands, time: Res<Time>, kit: Res<Kit>, fuses: Query<
     }
 }
 
+/// The air is never quite empty.
+fn motes(mut commands: Commands, time: Res<Time>, kit: Res<Kit>, eyes: Query<&Transform, With<Eyes>>, mut due: Local<f32>, mut dice: Local<Dice>) {
+    *due += time.delta_secs();
+    let Some(eye) = eyes.iter().next().filter(|_| *due > 0.09) else { return };
+    *due = 0.0;
+    let at = eye.translation + eye.rotation * Vec3::NEG_Z * 2.6 + dice.ball() * Vec3::new(3.0, 1.4, 3.0);
+    kit.puff(&mut commands, Stuff::Mote, at, dice.ball() * 0.10 + Vec3::new(0.07, 0.015, 0.03), (0.005, 0.009), 4.0 + 3.0 * dice.unit());
+}
+
 fn cases(mut commands: Commands, mut ejects: MessageReader<Eject>, mut brass: Local<Option<[Drawn; 2]>>, mut dice: Local<Dice>) {
     let brass = brass.get_or_insert_with(|| {
         let mut case = Shape::default();
@@ -302,13 +382,21 @@ fn drift(mut commands: Commands, time: Res<Time>, kit: Res<Kit>, eyes: Query<&Tr
         }
         let fall = p.fall;
         p.velocity.y -= fall * dt;
-        p.velocity *= (-1.8 * dt).exp();
+        // Air stops dust sooner than clods.
+        let drag = match p.stuff {
+            Stuff::Chip | Stuff::Ember => 0.5,
+            Stuff::Mote => 0.0,
+            _ => 1.8,
+        };
+        p.velocity *= (-drag * dt).exp();
         at.translation += p.velocity * dt;
         p.turn += p.spin * dt;
         at.rotation = eye.rotation * Quat::from_rotation_z(p.turn);
         // It spreads and thins out; what glows shrinks as well.
-        let shrinks = if matches!(p.stuff, Stuff::Spark | Stuff::Fire) { ((1.0 - t) * 3.0).min(1.0) } else { 1.0 };
+        let shrinks = if matches!(p.stuff, Stuff::Spark | Stuff::Fire | Stuff::Ember | Stuff::Chip) { ((1.0 - t) * 3.0).min(1.0) } else { 1.0 };
         at.scale = Vec3::splat(p.size.0.lerp(p.size.1, t.sqrt()) * shrinks);
+        // Motes come out of nothing too.
+        let t = if matches!(p.stuff, Stuff::Mote) { (t - 0.5).abs() * 2.0 } else { t };
         let step = ((t * 1.25 - 0.25).max(0.0) * STEPS as f32) as usize;
         if step != p.step && step < STEPS {
             p.step = step;
@@ -331,9 +419,10 @@ fn streaks(bullets: Res<Bullets>, mut streaks: Query<(&mut Transform, &mut Visib
     }
 }
 
-fn flashes(mut commands: Commands, time: Res<Time>, mut flashes: Query<(Entity, &mut Flash)>) {
-    for (entity, mut flash) in &mut flashes {
+fn flashes(mut commands: Commands, time: Res<Time>, mut flashes: Query<(Entity, &mut Flash, &mut PointLight)>) {
+    for (entity, mut flash, mut light) in &mut flashes {
         flash.0 -= time.delta_secs();
+        light.intensity = flash.2 * (flash.0 / flash.1).clamp(0.0, 1.0).powf(1.5);
         if flash.0 < 0.0 {
             commands.entity(entity).despawn();
         }

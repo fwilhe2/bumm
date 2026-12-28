@@ -10,6 +10,7 @@ mod guns;
 mod harm;
 mod hud;
 mod items;
+mod lens;
 mod levels;
 mod lift;
 mod look;
@@ -28,6 +29,8 @@ mod tools;
 mod tuning;
 mod viewmodel;
 mod walker;
+mod ways;
+mod wits;
 mod yard;
 
 use std::time::Duration;
@@ -46,6 +49,7 @@ impl Plugin for SimPlugin {
             .add_plugins((
                 tuning::TuningPlugin(tuning::starting()),
                 walker::WalkerPlugin,
+                ways::WaysPlugin,
                 harm::HarmPlugin,
                 guns::GunsPlugin,
                 ballistics::BallisticsPlugin,
@@ -87,6 +91,7 @@ fn main() {
             tuning::PanelPlugin,
             sky::SkyPlugin,
             look::LookPlugin,
+            lens::LensPlugin,
             people::PeoplePlugin,
             player::EyesPlugin,
             viewmodel::ViewmodelPlugin,
@@ -98,7 +103,7 @@ fn main() {
         // The softer shadow filter hangs some Intel graphics.
         .add_systems(PostStartup, |mut commands: Commands, cameras: Query<Entity, With<Camera3d>>| {
             for camera in &cameras {
-                commands.entity(camera).insert((ShadowFilteringMethod::Hardware2x2, Msaa::Sample4));
+                commands.entity(camera).insert(ShadowFilteringMethod::Hardware2x2);
             }
         })
         .run();
@@ -152,6 +157,26 @@ mod tests {
         }
         let world = app.world_mut();
         assert_eq!(world.query::<&player::Player>().single(world).unwrap().health, 100.0);
+    }
+
+    /// Whoever only stands there and looks about is left alone.
+    #[test]
+    fn a_level_begins_in_peace() {
+        for level in 1..mission::Place::COUNT {
+            let mut app = game(mission::Place(level));
+            let mut seen = None;
+            for k in 0..60 * 12 {
+                app.update();
+                let world = app.world_mut();
+                if let Some(at) = world.query::<(&foes::Foe, &Transform)>().iter(world).find(|f| f.0.notice >= 1.0).map(|f| f.1.translation) {
+                    seen = seen.or(Some((k as f32 / 60.0, at)));
+                }
+            }
+            let world = app.world_mut();
+            let (player, at) = world.query::<(&player::Player, &Transform)>().single(world).unwrap();
+            println!("level {level}: seen {seen:?} from {}, {} left", at.translation, player.health);
+            assert!(seen.is_none() && player.health == 100.0, "level {level}: seen after {seen:?}, {} left", player.health);
+        }
     }
 
     #[test]

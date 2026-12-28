@@ -4,6 +4,7 @@ use avian3d::prelude::*;
 use bevy::{core_pipeline::tonemapping::Tonemapping, prelude::*, transform::TransformSystems};
 
 use crate::{
+    ballistics::Bullets,
     controls::{Device, Intent, Look},
     foes::Foe,
     guns::Arsenal,
@@ -71,11 +72,13 @@ pub struct Player {
     steps: f32,
     /// Where the last hit came from, and how fresh it is, 1 to 0.
     pub hit_from: (Vec3, f32),
+    /// Bullets have just gone by, 1 to 0.
+    pub pressed: f32,
 }
 
 impl Default for Player {
     fn default() -> Self {
-        Self { yaw: 0.0, pitch: 0.0, kick: Vec2::ZERO, climb: Vec2::ZERO, health: 100.0, armour: 0.0, mends: 100.0, calm: 0.0, dead: None, eye: 1.68, dip: Vec2::ZERO, bob: 0.0, lean: 0.0, rush: 0.0, low: false, steps: 0.0, hit_from: (Vec3::ZERO, 0.0) }
+        Self { yaw: 0.0, pitch: 0.0, kick: Vec2::ZERO, climb: Vec2::ZERO, health: 100.0, armour: 0.0, mends: 100.0, calm: 0.0, dead: None, eye: 1.68, dip: Vec2::ZERO, bob: 0.0, lean: 0.0, rush: 0.0, low: false, steps: 0.0, hit_from: (Vec3::ZERO, 0.0), pressed: 0.0 }
     }
 }
 
@@ -112,7 +115,7 @@ pub struct PlayerPlugin;
 
 impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Begin>().add_systems(FixedUpdate, (steer.before(Walking), (footsteps, suffer, recover).chain().after(Walking).after(Harming)));
+        app.init_resource::<Begin>().add_systems(FixedUpdate, (steer.before(Walking), (footsteps, flinch, suffer, recover).chain().after(Walking).after(Harming)));
         app.add_systems(FixedLast, |mut intents: Query<&mut Intent>| intents.iter_mut().for_each(|mut i| i.spend()));
     }
 }
@@ -202,6 +205,29 @@ fn footsteps(mut players: Query<(&mut Player, &Walker, &Transform)>, solids: Que
             plays.write(Play::at(Sound::Step(under), feet).gain(if quiet { 0.12 } else { 0.18 + 0.05 * speed }));
             if !quiet {
                 noises.write(Noise { at: feet, reach: if speed > 5.0 { 12.0 } else { 5.0 } });
+            }
+        }
+    }
+}
+
+/// A bullet that goes by close to the head cracks like a whip, and one
+/// ducks.
+fn flinch(time: Res<Time>, bullets: Res<Bullets>, mut players: Query<(Entity, &mut Player, &Walker, &Transform)>, mut plays: MessageWriter<Play>) {
+    for (me, mut player, walker, at) in &mut players {
+        player.pressed = (player.pressed - time.delta_secs() * 0.9).max(0.0);
+        if player.dead.is_some() {
+            continue;
+        }
+        let head = player.eye(walker, at.translation);
+        for bullet in bullets.0.iter().filter(|b| b.by != me) {
+            let along = bullet.at - bullet.before;
+            let t = (head - bullet.before).dot(along) / along.length_squared().max(1e-6);
+            // In this step, not before nor after.
+            let by = bullet.before + along * t.clamp(0.0, 1.0);
+            let far = by.distance(head);
+            if (0.0..1.0).contains(&t) && far < 2.4 {
+                player.pressed = (player.pressed + 0.45 * (1.0 - far / 2.4) + 0.12).min(1.0);
+                plays.write(Play::at(Sound::Crack, by).gain(1.1 - 0.3 * far).pitch(0.9 + 0.12 * far));
             }
         }
     }

@@ -19,9 +19,13 @@ the code, but for the bodies of the opponents, which
   cinder block walls, glass, melons, tyres. Carry them by hand, or use the
   *lifter* to pull, hold and throw them.
 - **Opponents** who guard an outpost, hear shots, call each other and shoot
-  with the same bullets. They have faces, blink and look at you; their legs
+  with the same bullets. They run to cover, rise from it to shoot in turns,
+  duck when bullets pass, throw grenades at whoever sits still, run from
+  yours, and come looking. They have faces, blink and look at you; their legs
   walk as recorded from real people, their arms hold the gun wherever it goes,
-  and shot, they fall out of whatever they were doing.
+  and shot, they flinch, or fall out of whatever they were doing.
+- **Signs**: where a shot came from, bullets that crack past, a warning of
+  grenades. Nobody notices you before your first step or shot.
 - **Moving**: run, slide, climb over cover. How much the view
   bobs is a number in the panel.
 
@@ -62,6 +66,8 @@ up and down choose a level or the yard, Enter, a click or A starts.
 | pause, shows this | Esc | Esc | Start |
 
 `F1` opens a panel with the numbers of guns, walking, physics and opponents.
+`F2` changes how well the picture is drawn: low, medium (at the start) or high,
+with shade in every corner, light in the air and blur (`BUMM_QUALITY=high`).
 `F5` puts everything back, or starts the level again, `O` changes the sky, `M` mutes, `F11` is full
 screen. Without a mouse and with a pad the aim is helped a little; the panel
 has a number for that too.
@@ -75,6 +81,8 @@ has a number for that too.
 | `src/props.rs` | the things: add a `Kind`, its `make` and its `shape` |
 | `src/lift.rs` | hands and lifter |
 | `src/foes.rs` | opponents: `see`, `act`, `suffer`, `fall` |
+| `src/wits.rs` | what they make up their minds to do: cover, grenades, searching |
+| `src/ways.rs` | the grid they find their way on |
 | `src/levels.rs` | the levels: maps of letters, see below |
 | `src/scenery.rs` | what is only to be looked at: shade, pipes, grass, the land beyond the walls |
 | `src/mission.rs` | flags, doors, switches, zones, going from place to place |
@@ -86,6 +94,7 @@ has a number for that too.
 | `src/harm.rs` | layers, surfaces, blasts, knocks |
 | `src/armoury.rs`, `src/viewmodel.rs` | the guns' looks and movement |
 | `src/effects.rs`, `src/sound.rs`, `src/hud.rs` | what one sees and hears |
+| `src/lens.rs` | how well it is drawn |
 
 A level is a map in `src/levels.rs`: a letter is a square of 2 × 2 m, and
 `common` says what each stands for; a level can have letters of its own.
@@ -94,18 +103,14 @@ guards or of targets raises one, and doors, guards and objectives wait for it.
 `cargo test` checks that each level can be finished, and walks through it.
 
 The simulation runs without a window; `cargo test` uses that. For looking at
-the game unattended (`BUMM_SHOT`, `BUMM_LEVEL`, `BUMM_KEYS`, `BUMM_POSE`, `BUMM_STEP`, `BUMM_BENCH`…) see
-the top of `src/tools.rs`.
+the game unattended (`BUMM_SHOT`, `BUMM_LEVEL`, `BUMM_KEYS`, `BUMM_POSE`, `BUMM_WATCH`,
+`BUMM_STEP`, `BUMM_BENCH`…) see the top of `src/tools.rs`.
 
 ## Not there yet
 
-The real bodies are new and have not been looked at closely: how vest, helmet
-and gloves sit on them, how they fall, and what they cost in frames.
-`BUMM_PEOPLE=clay` brings the old ones back. On a busy computer `BUMM_SHOT` can
-quit before the picture is written. [OPEN.md](OPEN.md) has the details.
-
-Opponents find their way with feelers only and get stuck behind big things;
-they do not look for cover, and cannot climb.
+Opponents cannot climb, and do not talk. All uniforms are alike. A new kind of
+body takes seconds to be made: until then its guard is made of clay.
+[OPEN.md](OPEN.md) has the details.
 
 ## License
 

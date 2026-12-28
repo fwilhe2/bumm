@@ -93,7 +93,7 @@ pub struct WorldSpec {
 
 impl Default for WorldSpec {
     fn default() -> Self {
-        Self { gravity: 9.81, slow: 0.22, blast: 1.0, bullet_push: 3.5, harm_to_player: 0.32, unhurt: false }
+        Self { gravity: 9.81, slow: 0.22, blast: 1.0, bullet_push: 3.5, harm_to_player: 0.26, unhurt: false }
     }
 }
 
@@ -117,6 +117,10 @@ pub struct FoeSpec {
     pub pause: f32,
     /// Rounds in a burst, at most.
     pub burst: u32,
+    /// How many of them shoot at the same time, at most.
+    pub at_once: u32,
+    /// Whether they throw any.
+    pub grenades: bool,
     /// How well they hear: 1 is as far as a noise carries.
     pub hearing: f32,
     /// How far from their post they go, m.
@@ -132,7 +136,7 @@ pub struct FoeSpec {
 
 impl Default for FoeSpec {
     fn default() -> Self {
-        Self { blind: false, health: 100.0, sight: 40.0, reaction: 1.2, error: 7.0, settle: 0.35, best: 1.8, hold: 1.0, pause: 2.0, burst: 3, hearing: 0.4, leash: 12.0, pace: 1.5, run: 3.2, care: 0.7, relief: 25.0 }
+        Self { blind: false, health: 100.0, sight: 40.0, reaction: 1.2, error: 7.0, settle: 0.35, best: 1.8, hold: 1.0, pause: 2.0, burst: 4, at_once: 2, grenades: true, hearing: 0.4, leash: 12.0, pace: 1.5, run: 3.2, care: 0.7, relief: 25.0 }
     }
 }
 
@@ -296,6 +300,8 @@ fn show(mut contexts: bevy_egui::EguiContexts, mut panel: ResMut<Panel>, mut tun
                 slider(ui, &mut f.hold, 0.0..=5.0, "first shot after (s)");
                 slider(ui, &mut f.pause, 0.1..=8.0, "between bursts (s)");
                 ui.add(egui::Slider::new(&mut f.burst, 1..=15).text("rounds in a burst"));
+                ui.add(egui::Slider::new(&mut f.at_once, 1..=10).text("shoot at the same time"));
+                ui.checkbox(&mut f.grenades, "throw grenades");
                 slider(ui, &mut f.hearing, 0.0..=1.5, "hearing");
                 slider(ui, &mut f.leash, 2.0..=100.0, "leaves the post by (m)");
                 slider(ui, &mut f.pace, 0.5..=4.0, "walk (m/s)");

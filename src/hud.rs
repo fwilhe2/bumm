@@ -5,13 +5,14 @@ use bevy::prelude::*;
 
 use crate::{
     controls::{Act, Device},
-    foes::Foe,
+    foes::{Fallen, Foe},
     guns::{Arsenal, Doing, LIFTER},
     harm::Hurt,
     lift::Lifter,
     mission::{Mission, Offer, Place},
     player::Player,
-    props::Kind,
+    props::{Fuse, Kind},
+    textures::{fbm, tiling},
     tuning::Tuning,
     yard::Chosen,
 };
@@ -42,6 +43,21 @@ struct Mark;
 #[derive(Component)]
 struct Red;
 
+/// Blood at the edges of what one sees.
+#[derive(Component)]
+struct Rim;
+
+/// Which side the last hit came from, on a ring round the middle.
+#[derive(Component)]
+struct From;
+
+#[derive(Component)]
+struct Arc;
+
+/// Where a grenade lies that is about to go up.
+#[derive(Component)]
+struct Danger;
+
 #[derive(Component)]
 struct Scope;
 
@@ -53,15 +69,32 @@ pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, build).add_systems(Update, (write, cross, cover, point.after(crate::player::Looking)));
+        app.add_systems(Startup, build).add_systems(Update, (write, cross, cover, (point, warn, sides).after(crate::player::Looking)));
     }
 }
 
-fn build(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
+fn build(mut commands: Commands, mut fonts: ResMut<Assets<Font>>, mut images: ResMut<Assets<Image>>) {
     let _ = fonts.insert(AssetId::default(), Font::from_bytes(epaint_default_fonts::HACK_REGULAR.to_vec()));
     let full = || Node { position_type: PositionType::Absolute, width: percent(100), height: percent(100), align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..default() };
     let font = |size: f32| TextFont { font_size: FontSize::Px(size), ..default() };
     commands.spawn((Red, full(), BackgroundColor(Color::NONE)));
+    let rim = images.add(tiling(256, true, |x, y| {
+        let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5) / 128.0 - 1.0;
+        let wet = fbm(p.x * 4.0 + 9.0, p.y * 4.0 + 9.0, 0, 4, 301) - 0.5;
+        let edge = (p.abs().max_element() * 0.55 + p.length() * 0.45 - 0.52 + wet * 0.30) * 2.0;
+        [0.30, 0.0, 0.005, edge.clamp(0.0, 1.0).powf(1.4)]
+    }));
+    commands.spawn((Rim, full(), ImageNode { image: rim, color: Color::NONE, image_mode: NodeImageMode::Stretch, ..default() }));
+    commands.spawn(full()).with_children(|c| {
+        c.spawn((From, UiTransform::default(), Node { position_type: PositionType::Absolute, width: px(0), height: px(0), ..default() })).with_children(|c| {
+            // An arc, as good as three strokes make one.
+            for (turn, wide) in [(-0.26f32, 46.0), (0.0, 52.0), (0.26, 46.0)] {
+                let (sin, cos) = turn.sin_cos();
+                let place = UiTransform { rotation: Rot2::radians(turn), ..default() };
+                c.spawn((Arc, place, Node { position_type: PositionType::Absolute, left: px(sin * 190.0 - wide / 2.0), top: px(-cos * 190.0 - 3.0), width: px(wide), height: px(6), border_radius: BorderRadius::MAX, ..default() }, BackgroundColor(Color::NONE)));
+            }
+        });
+    });
     // The scope: a ring so thick that it fills the screen around the hole.
     commands.spawn((Scope, Visibility::Hidden, Node { overflow: Overflow::clip(), ..full() })).with_children(|c| {
         let node = |w: Val, h: Val| Node { position_type: PositionType::Absolute, width: w, height: h, ..default() };
@@ -93,6 +126,7 @@ fn build(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
     commands.spawn(corner(Piece::Shelf, Node { left: px(24), top: px(18), ..default() }, 15.0));
     commands.spawn(full()).with_child(corner(Piece::Hint, Node { top: percent(62), ..default() }, 17.0));
     commands.spawn(full()).with_child(corner(Piece::Note, Node { top: percent(24), ..default() }, 20.0));
+    commands.spawn((Danger, Text::default(), font(17.0), TextColor(Color::srgba(1.0, 0.32, 0.20, 0.95)), TextShadow { offset: Vec2::splat(1.5), color: Color::srgba(0.0, 0.0, 0.0, 0.8) }, Visibility::Hidden, Node { position_type: PositionType::Absolute, ..default() }));
     commands.spawn((Pointer, Text::default(), font(15.0), TextColor(Color::srgba(1.0, 0.85, 0.35, 0.9)), TextShadow { offset: Vec2::splat(1.5), color: Color::srgba(0.0, 0.0, 0.0, 0.7) }, Visibility::Hidden, Node { position_type: PositionType::Absolute, ..default() }));
 }
 
@@ -155,15 +189,30 @@ fn cross(
     mut hurts: MessageReader<Hurt>,
     mut strokes: Query<(&Stroke, &mut UiTransform, &mut BackgroundColor)>,
     mut marks: Query<&mut BackgroundColor, (With<Mark>, Without<Stroke>)>,
-    mut fresh: Local<f32>,
+    mut fallen: MessageReader<Fallen>,
+    mut fresh: Local<(f32, f32, Vec<Entity>)>,
 ) {
     let (me, player, arsenal, lifter) = *player;
-    if hurts.read().any(|h| h.by == Some(me) && foes.contains(h.body)) {
-        *fresh = 1.0;
+    let (hit, kill, mine) = &mut *fresh;
+    // White for a hit, red and for longer for the last one.
+    for hurt in hurts.read().filter(|h| h.by == Some(me)) {
+        if foes.contains(hurt.body) || mine.contains(&hurt.body) {
+            *hit = 1.0;
+        }
+        if mine.last() != Some(&hurt.body) {
+            mine.push(hurt.body);
+        }
     }
-    *fresh = (*fresh - time.delta_secs() * 4.0).max(0.0);
+    if fallen.read().any(|f| mine.contains(&f.foe)) {
+        *kill = 1.0;
+        mine.clear();
+    }
+    let surplus = mine.len().saturating_sub(16);
+    mine.drain(..surplus);
+    *hit = (*hit - time.delta_secs() * 4.0).max(0.0);
+    *kill = (*kill - time.delta_secs() * 1.6).max(0.0);
     for mut mark in &mut marks {
-        mark.0 = Color::srgba(1.0, 0.30, 0.18, *fresh);
+        mark.0 = if *kill > 0.0 { Color::srgba(1.0, 0.16, 0.08, kill.sqrt()) } else { Color::srgba(1.0, 1.0, 1.0, *hit) };
     }
     let fov = if let Projection::Perspective(p) = *camera { p.fov } else { 1.0 };
     let gap = arsenal.scatter.to_radians() / fov * window.height() + 8.0;
@@ -176,9 +225,13 @@ fn cross(
     }
 }
 
-fn cover(tuning: Res<Tuning>, player: Single<(&Player, &Arsenal)>, mut red: Single<&mut BackgroundColor, (With<Red>, Without<Bar>)>, mut bars: Query<(&Bar, &mut Node, &mut BackgroundColor), Without<Red>>, mut scope: Single<&mut Visibility, With<Scope>>) {
+fn cover(time: Res<Time>, tuning: Res<Tuning>, player: Single<(&Player, &Arsenal)>, mut rim: Single<&mut ImageNode, With<Rim>>, mut red: Single<&mut BackgroundColor, (With<Red>, Without<Bar>)>, mut bars: Query<(&Bar, &mut Node, &mut BackgroundColor), Without<Red>>, mut scope: Single<&mut Visibility, With<Scope>>) {
     let (player, arsenal) = *player;
-    let hurt = player.hit_from.1 * 0.22 + (1.0 - player.health / 100.0).clamp(0.0, 1.0) * 0.10;
+    let hurt = player.hit_from.1.powi(2) * 0.16;
+    // The worse it is, the further in, and in time with the heart.
+    let bad = (1.0 - player.health / 70.0).clamp(0.0, 1.0);
+    let beat = (time.elapsed_secs() * 7.0).sin().max(0.0).powi(3) * 0.18 * bad;
+    rim.color = Color::srgba(1.0, 1.0, 1.0, (bad * 0.75 + beat + player.hit_from.1 * 0.45).min(1.0));
     red.0 = match player.dead {
         Some(t) => Color::srgba(0.05, 0.0, 0.0, (t / 2.5).min(1.0)),
         None => Color::srgba(0.5, 0.0, 0.0, hurt),
@@ -192,6 +245,43 @@ fn cover(tuning: Res<Tuning>, player: Single<(&Player, &Arsenal)>, mut red: Sing
     }
     let show = |b: bool| if b { Visibility::Inherited } else { Visibility::Hidden };
     scope.set_if_neq(show(arsenal.scoped(&tuning)));
+}
+
+/// The side a hit came from: up is before one.
+fn sides(player: Single<&Player>, camera: Single<&Transform, With<Camera3d>>, mut from: Single<&mut UiTransform, With<From>>, mut arcs: Query<&mut BackgroundColor, With<Arc>>) {
+    let (at, fresh) = player.hit_from;
+    for mut color in &mut arcs {
+        color.0 = Color::srgba(1.0, 0.18, 0.10, if player.dead.is_some() { 0.0 } else { (fresh * 1.4).min(0.85) });
+    }
+    let to = (at - camera.translation).with_y(0.0);
+    let ahead = (camera.rotation * Vec3::NEG_Z).with_y(0.0);
+    from.rotation = Rot2::radians(ahead.x.mul_add(to.z, -ahead.z * to.x).atan2(ahead.dot(to)));
+}
+
+/// Tells of a grenade close by, and which way it lies.
+fn warn(window: Single<&Window>, player: Single<Entity, With<Player>>, camera: Single<&Transform, With<Camera3d>>, fuses: Query<(&Fuse, &Transform, &Kind), Without<Camera3d>>, danger: Single<(&mut Node, &mut Text, &mut Visibility), With<Danger>>) {
+    let (mut node, mut text, mut shown) = danger.into_inner();
+    let near = fuses
+        .iter()
+        .filter(|(f, _, kind)| **kind == Kind::Grenade && f.left < 2.4)
+        .map(|(f, at, _)| (f.by == Some(*player), at.translation - camera.translation))
+        // One's own only when it comes back.
+        .filter(|(own, to)| to.length() < if *own { 4.0 } else { 9.0 })
+        .map(|(_, to)| to)
+        .min_by(|a, b| a.length().total_cmp(&b.length()));
+    let Some(to) = near else {
+        shown.set_if_neq(Visibility::Hidden);
+        return;
+    };
+    shown.set_if_neq(Visibility::Inherited);
+    let local = camera.rotation.inverse() * to;
+    let way = Vec2::new(local.x, -local.z).normalize_or(Vec2::Y);
+    let says = format!("● grenade {:.0} m", to.length());
+    if text.0 != says {
+        text.0 = says;
+    }
+    node.left = px(window.width() / 2.0 + way.x * 240.0 - 60.0);
+    node.top = px(window.height() / 2.0 - way.y * 240.0 - 10.0);
 }
 
 /// The marker over what is to be done next; at the screen's edge if that

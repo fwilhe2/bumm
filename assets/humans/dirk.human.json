@@ -95,7 +95,7 @@
     },
     "eyebrows": {
       "inputs": {
-        "tint": "#7a3f1f",
+        "tint": "#4a2815",
         "arch": 0.9,
         "thickness": 1.4
       }
@@ -141,7 +141,7 @@
   "beard": {
     "style": "full_beard",
     "seed": 4,
-    "tint": "#8a3f1c"
+    "tint": "#45230f"
   },
   "attachments": [
     {
