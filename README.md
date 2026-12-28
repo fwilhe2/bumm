@@ -2,8 +2,9 @@
 
 A small first person shooter, written with [Bevy](https://bevyengine.org) and
 [avian](https://github.com/Jondolf/avian): three levels, and a yard to shoot,
-throw and blow things up in. There are no asset files: every shape, texture
-and sound is worked out by the code.
+throw and blow things up in. Every shape, texture and sound is worked out by
+the code, but for the bodies of the opponents, which
+[bevy-human](https://github.com/jCzachor6/bevy-human) makes.
 
 - **Levels** with things to do: keys and locked doors, switches, fuel to blow
   up, guards who come when something happens, checkpoints. The marker shows
@@ -18,15 +19,21 @@ and sound is worked out by the code.
   cinder block walls, glass, melons, tyres. Carry them by hand, or use the
   *lifter* to pull, hold and throw them.
 - **Opponents** who guard an outpost, hear shots, call each other and shoot
-  with the same bullets. Every step they take is worked out, not played back:
-  feet stay where they are put, the gun comes up when there is somebody to aim
-  at, and shot, they fall out of whatever they were doing.
+  with the same bullets. They have faces, blink and look at you; their legs
+  walk as recorded from real people, their arms hold the gun wherever it goes,
+  and shot, they fall out of whatever they were doing.
 - **Moving**: run, slide, climb over cover. How much the view
   bobs is a number in the panel.
 
 ## Run
 
+    scripts/fetch-packs.sh
     cargo run --release
+
+The script gets 75 MB that the opponents' bodies are made from; without them
+they are made of clay (`BUMM_PEOPLE=clay` does that too). At the first start
+the bodies are painted, which takes a while; then they are kept in
+`cache/humans`. A C++20 compiler is needed for that painter.
 
 The first build takes long. On Linux Bevy needs a few system libraries, see
 [its list](https://github.com/bevyengine/bevy/blob/main/docs/linux_dependencies.md).
@@ -74,6 +81,7 @@ has a number for that too.
 | `src/items.rs` | what can be taken by walking over it |
 | `src/yard.rs` | what stands where in the yard |
 | `src/sculpt.rs`, `src/figure.rs` | clay that people and gloves are made of (after [tod](https://github.com/fwilhe2/tod)), and the soldier: `pose` says where every part is |
+| `src/people.rs`, `assets/humans` | real bodies: who they are, and how they are brought to do what `figure` says |
 | `src/walker.rs`, `src/player.rs` | walking, sliding, climbing; the eyes |
 | `src/harm.rs` | layers, surfaces, blasts, knocks |
 | `src/armoury.rs`, `src/viewmodel.rs` | the guns' looks and movement |
@@ -91,9 +99,15 @@ the top of `src/tools.rs`.
 
 ## Not there yet
 
+The real bodies are new and have not been looked at closely: how vest, helmet
+and gloves sit on them, how they fall, and what they cost in frames.
+`BUMM_PEOPLE=clay` brings the old ones back. On a busy computer `BUMM_SHOT` can
+quit before the picture is written.
+
 Opponents find their way with feelers only and get stuck behind big things;
 they do not look for cover, and cannot climb.
 
 ## License
 
-MIT or Apache-2.0, as you like.
+MIT or Apache-2.0, as you like. What bumm uses of others, and under which
+licenses, is in [THIRD-PARTY.md](THIRD-PARTY.md).

@@ -282,11 +282,6 @@ impl Shape {
         self.indices.extend(other.indices.iter().map(|i| i + first));
     }
 
-    pub fn with(mut self, other: &Shape, at: Transform) -> Self {
-        self.append(other, at);
-        self
-    }
-
     pub fn mesh(self) -> Mesh {
         Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
             .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)

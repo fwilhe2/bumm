@@ -1,6 +1,6 @@
 //! The opponents: soldiers who walk about their post, look into noises,
 //! and shoot at the player with the same carbine and the same bullets.
-//! How that looks is in `figure`. Shot, they fall as a ragdoll, from
+//! How that looks is in `figure`, and in `people`. Shot, they fall as a ragdoll, from
 //! whatever they were doing.
 
 use std::f32::consts::PI;
@@ -50,10 +50,10 @@ impl Default for Post {
 #[derive(Component)]
 pub struct Foe {
     pub health: f32,
-    post: Vec3,
+    pub post: Vec3,
     leash: f32,
     /// Where they look, and how fast that turns, rad and rad/s.
-    yaw: f32,
+    pub yaw: f32,
     spin: f32,
     pitch: f32,
     /// The way they go now, m/s: nobody is off at once.
@@ -61,7 +61,7 @@ pub struct Foe {
     /// How sure they are of having seen the player, 0 to 1.
     pub notice: f32,
     /// Where the player was last, and how long ago.
-    last: Option<(Vec3, f32)>,
+    pub last: Option<(Vec3, f32)>,
     goal: Vec3,
     think: f32,
     /// How far off they aim, degrees.
@@ -80,7 +80,7 @@ pub struct Foe {
 
 /// A part that bullets hit.
 #[derive(Component, Clone, Copy)]
-enum Zone {
+pub enum Zone {
     Head,
     Chest,
     Legs,
@@ -95,11 +95,32 @@ impl Zone {
             Zone::Legs => 0.5,
         }
     }
+
+    /// Where it is on somebody whose middle is `down` over the ground.
+    pub fn place(self, pose: &figure::Pose, down: Vec3) -> Transform {
+        match self {
+            Zone::Head => Transform::from_translation(pose[HEAD].translation + Vec3::Y * 0.02 - down),
+            Zone::Chest => pose[CHEST].with_translation(pose[CHEST].translation - down),
+            Zone::Legs => Transform::from_translation((pose[PELVIS].translation * 0.55).with_x(0.0) - down),
+        }
+    }
 }
 
 /// A part that one sees, by its place in a [`figure::Pose`].
 #[derive(Component)]
-struct Limb(usize);
+pub struct Limb(pub usize);
+
+/// Whose body is a real one: `people` moves the parts.
+#[derive(Component)]
+pub struct Dressed;
+
+/// Somebody fell, and these bodies are what is left, by their place in a
+/// [`figure::Pose`].
+#[derive(Message)]
+pub struct Fallen {
+    pub foe: Entity,
+    pub pieces: [Option<Entity>; BODY.len()],
+}
 
 /// The shade at their feet.
 #[derive(Component)]
@@ -108,32 +129,39 @@ struct Under;
 /// How somebody moves, for the eye alone; the simulation only knows where
 /// they are and where they aim.
 #[derive(Component, Default)]
-struct Manner {
-    velocity: Vec3,
+pub struct Manner {
+    pub velocity: Vec3,
     phase: f32,
     go: f32,
     /// Where the hips point, in the world: standing still, the feet stay
     /// behind until the body has turned too far.
-    hips: Option<f32>,
+    pub hips: Option<f32>,
     turning: bool,
     raised: f32,
     look: Vec2,
     kick: f32,
     flinch: Vec2,
     flung: Vec2,
+    /// All of it together.
+    pub act: Act,
 }
 
 /// A dead one's body, by when it fell.
 #[derive(Component)]
 struct Corpse(f32);
 
+/// When it is settled how everybody holds themselves.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Acting;
+
 pub struct FoesPlugin;
 
 impl Plugin for FoesPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(FixedUpdate, (post, see, act).chain().before(Walking).before(Shooting))
+        app.add_message::<Fallen>()
+            .add_systems(FixedUpdate, (post, see, act).chain().before(Walking).before(Shooting))
             .add_systems(FixedUpdate, suffer.after(Harming))
-            .add_systems(Update, (animate, clear));
+            .add_systems(Update, (animate.in_set(Acting), clear));
     }
 }
 
@@ -398,10 +426,10 @@ fn act(
     }
 }
 
-fn suffer(mut commands: Commands, time: Res<Time>, mut hurts: MessageReader<Hurt>, zones: Query<&Zone>, players: Query<&Transform, With<Player>>, posts: Query<&Post>, mut foes: Query<(&mut Foe, &Walker, &Transform, &Children), Without<Player>>, limbs: Query<(&Limb, &Transform), Without<Foe>>, corpses: Query<(Entity, &Corpse)>) {
+fn suffer(mut commands: Commands, mut down: MessageWriter<Fallen>, time: Res<Time>, mut hurts: MessageReader<Hurt>, zones: Query<&Zone>, players: Query<&Transform, With<Player>>, posts: Query<&Post>, mut foes: Query<(&mut Foe, &Walker, &Transform, &Children, Has<Dressed>), Without<Player>>, limbs: Query<(&Limb, &Transform), Without<Foe>>, corpses: Query<(Entity, &Corpse)>) {
     let mut fallen = Vec::new();
     for hurt in hurts.read() {
-        let Ok((mut foe, walker, at, children)) = foes.get_mut(hurt.body) else { continue };
+        let Ok((mut foe, walker, at, children, dressed)) = foes.get_mut(hurt.body) else { continue };
         if foe.health <= 0.0 {
             continue;
         }
@@ -428,12 +456,13 @@ fn suffer(mut commands: Commands, time: Res<Time>, mut hurts: MessageReader<Hurt
             for (limb, place) in children.iter().filter_map(|c| limbs.get(c).ok()) {
                 pose[limb.0] = *at * *place;
             }
-            fallen.push((hurt.body, pose, walker.velocity, hurt.push, hurt.at));
+            fallen.push((hurt.body, pose, dressed, walker.velocity, hurt.push, hurt.at));
         }
     }
-    for (body, pose, velocity, push, hit) in fallen {
+    for (body, pose, dressed, velocity, push, hit) in fallen {
         commands.entity(body).despawn();
-        fall(&mut commands, &pose, velocity, push, hit, time.elapsed_secs());
+        let pieces = fall(&mut commands, &pose, dressed, velocity, push, hit, time.elapsed_secs());
+        down.write(Fallen { foe: body, pieces });
         // The oldest make room.
         let mut when: Vec<f32> = corpses.iter().map(|(_, c)| c.0).collect();
         when.sort_by(|a, b| b.total_cmp(a));
@@ -449,26 +478,36 @@ fn suffer(mut commands: Commands, time: Res<Time>, mut hurts: MessageReader<Hurt
 /// How many dead ones stay, beside the last.
 const CORPSES: usize = 7;
 
-/// Ten bodies on joints, just as the living one was, and the gun.
-fn fall(commands: &mut Commands, pose: &figure::Pose, velocity: Vec3, push: Vec3, hit: Vec3, now: f32) {
+/// Ten bodies on joints, just as the living one was, and the gun. `dressed`:
+/// a real body goes along with them, and they are only what it wore.
+fn fall(commands: &mut Commands, pose: &figure::Pose, dressed: bool, velocity: Vec3, push: Vec3, hit: Vec3, now: f32) -> [Option<Entity>; BODY.len()] {
+    let mut pieces = [None; BODY.len()];
+    let looks = |i: usize| if dressed { figure::gear(BODY[i]) } else { Some(part(BODY[i])) };
     let bone = |radius: f32, long: f32| Collider::capsule_endpoints(radius, Vec3::ZERO, Vec3::Y * -long);
     let mut piece = |root: usize, with: &[usize], collider: Collider, mass: f32| {
         let place = pose[root];
         // The nearer to the hit, the more of it.
         let share = (1.0 - place.translation.distance(hit) / 0.9).max(0.05);
         let spin = (hit - place.translation).cross(push * share) * 0.5;
-        commands
+        let body = commands
             .spawn((
-                (Corpse(now), Loose, part(BODY[root]), place, Visibility::default()),
+                (Corpse(now), Loose, place, Visibility::default()),
                 (RigidBody::Dynamic, collider, Mass(mass), Friction::new(0.9), Layer::ragdoll(), Solid::of(Surface::Flesh)),
                 (LinearVelocity(velocity + (push * share / mass.max(8.0)).clamp_length_max(9.0)), AngularVelocity(spin.clamp_length_max(8.0)), AngularDamping(1.0), LinearDamping(0.1)),
             ))
             .with_children(|c| {
                 for i in with {
-                    c.spawn((part(BODY[*i]), Transform::from_matrix((place.to_matrix().inverse()) * pose[*i].to_matrix()), Visibility::default()));
+                    if let Some(looks) = looks(*i) {
+                        c.spawn((looks, Transform::from_matrix((place.to_matrix().inverse()) * pose[*i].to_matrix()), Visibility::default()));
+                    }
                 }
             })
-            .id()
+            .id();
+        if let Some(looks) = looks(root) {
+            commands.entity(body).insert(looks);
+        }
+        pieces[root] = Some(body);
+        body
     };
     let hips = pose[CHEST].to_matrix().inverse().transform_point3(pose[PELVIS].translation);
     let trunk = Collider::compound(vec![(Vec3::Y * 0.05, Quat::IDENTITY, Collider::capsule(0.15, 0.20)), (hips, Quat::IDENTITY, Collider::sphere(0.14))]);
@@ -513,6 +552,7 @@ fn fall(commands: &mut Commands, pose: &figure::Pose, velocity: Vec3, push: Vec3
         let hinge = RevoluteJoint::new(one, other).with_hinge_axis(Vec3::X).with_angle_limits(0.03, 2.5);
         commands.spawn((common(), hinge.with_local_anchor1(at).with_local_anchor2(Vec3::ZERO).with_local_basis1(upper.rotation.inverse() * frame(a)).with_local_basis2(lower.rotation.inverse() * frame(b))));
     }
+    pieces
 }
 
 /// To the nearest way round, −π to π.
@@ -527,7 +567,7 @@ fn animate(
     mut fired: MessageReader<Fired>,
     mut hurts: MessageReader<Hurt>,
     players: Query<&Transform, (With<Player>, Without<Foe>)>,
-    mut foes: Query<(Entity, &Foe, &mut Manner, &Walker, &Transform, &Children)>,
+    mut foes: Query<(Entity, &Foe, &mut Manner, &Walker, &Transform, &Children, Has<Dressed>)>,
     mut limbs: Query<(&Limb, &mut Transform), (Without<Foe>, Without<Player>, Without<Zone>)>,
     mut zones: Query<(&Zone, &mut Transform), (Without<Foe>, Without<Player>, Without<Limb>)>,
     mut under: Query<&mut Transform, (With<Under>, Without<Foe>, Without<Player>, Without<Limb>, Without<Zone>)>,
@@ -548,7 +588,7 @@ fn animate(
         }
     }
     let player = players.iter().next().map(|t| t.translation);
-    for (_, foe, mut m, walker, at, children) in &mut foes {
+    for (_, foe, mut m, walker, at, children, dressed) in &mut foes {
         let m = &mut *m;
         let yaw = at.rotation.to_euler(EulerRot::YXZ).0;
         m.velocity = m.velocity.lerp(walker.velocity.with_y(0.0), ease(14.0));
@@ -614,19 +654,18 @@ fn animate(
             flinch: m.flinch,
             time: now + foe.post.x,
         };
+        m.act = act;
         let pose = figure::pose(&act);
         let down = Vec3::Y * walker.height / 2.0;
         for child in children.iter() {
-            if let Ok((limb, mut t)) = limbs.get_mut(child) {
-                *t = pose[limb.0].with_translation(pose[limb.0].translation - down);
-            } else if let Ok(mut t) = under.get_mut(child) {
+            if let Ok(mut t) = under.get_mut(child) {
                 t.translation.y = 0.012 - down.y;
+            } else if dressed {
+                // By `people`, once the body has its pose.
+            } else if let Ok((limb, mut t)) = limbs.get_mut(child) {
+                *t = pose[limb.0].with_translation(pose[limb.0].translation - down);
             } else if let Ok((zone, mut t)) = zones.get_mut(child) {
-                *t = match zone {
-                    Zone::Head => Transform::from_translation(pose[HEAD].translation + Vec3::Y * 0.02 - down),
-                    Zone::Chest => pose[CHEST].with_translation(pose[CHEST].translation - down),
-                    Zone::Legs => Transform::from_translation((pose[PELVIS].translation * 0.55).with_x(0.0) - down),
-                };
+                *t = zone.place(&pose, down);
             }
         }
     }
@@ -678,7 +717,7 @@ mod tests {
             }
             let at = Transform::from_xyz(3.0, 0.0, -9.0).with_rotation(Quat::from_rotation_y(0.7));
             let pose = figure::pose(&act).map(|t| at * t);
-            fall(&mut world.commands(), &pose, Vec3::ZERO, Vec3::Z * 25.0, pose[CHEST].translation + Vec3::new(0.05, 0.1, -0.1), 0.0);
+            fall(&mut world.commands(), &pose, false, Vec3::ZERO, Vec3::Z * 25.0, pose[CHEST].translation + Vec3::new(0.05, 0.1, -0.1), 0.0);
             world.flush();
             run(&mut app, 3.0);
             let world = app.world_mut();

@@ -2,6 +2,8 @@
 //! vest full of pouches, helmet and goggles, sculpted once (see `sculpt`)
 //! and shared by all of them; and [`pose`], which says where each part is
 //! while they walk, aim, reload or flinch. `foes` decides what they do.
+//! Where there are real bodies (see `people`), of all this they only wear
+//! the [`gear`], and hold the gun as [`arms`] says.
 //! They face −z.
 
 use std::{
@@ -84,7 +86,7 @@ pub const FORE: f32 = 0.28;
 const HIPS: f32 = 0.092;
 const WAIST: f32 = 0.31;
 const NECK: Vec3 = Vec3::new(0.0, 0.32, 0.0);
-const SHOULDER: Vec3 = Vec3::new(0.200, 0.190, 0.010);
+pub const SHOULDER: Vec3 = Vec3::new(0.200, 0.190, 0.010);
 /// How high the hips are, standing and with a knee on the ground.
 const STANDING: f32 = 0.862;
 const KNEELING: f32 = 0.47;
@@ -119,7 +121,7 @@ pub struct Act {
     pub time: f32,
 }
 
-fn smooth(a: f32, b: f32, x: f32) -> f32 {
+pub fn smooth(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
@@ -169,7 +171,7 @@ fn gait(at: f32, speed: f32, ahead: f32, low: f32) -> (f32, f32, f32) {
 
 /// The joint between two bones that go from one point to another, bent
 /// toward `out`.
-fn joint(from: Vec3, to: Vec3, upper: f32, lower: f32, out: Vec3) -> Vec3 {
+pub fn joint(from: Vec3, to: Vec3, upper: f32, lower: f32, out: Vec3) -> Vec3 {
     let way = to - from;
     let far = way.length().clamp((upper - lower).abs() + 0.01, (upper + lower) * 0.999);
     let along = way.normalize_or(Vec3::NEG_Y);
@@ -179,7 +181,7 @@ fn joint(from: Vec3, to: Vec3, upper: f32, lower: f32, out: Vec3) -> Vec3 {
 }
 
 /// A part that hangs from one point toward another, its front that way.
-fn hung(from: Vec3, to: Vec3, front: Vec3) -> Transform {
+pub fn hung(from: Vec3, to: Vec3, front: Vec3) -> Transform {
     let y = (from - to).normalize_or(Vec3::Y);
     let z = -(front - y * front.dot(y)).normalize_or(y.any_orthonormal_vector());
     Transform::from_translation(from).with_rotation(Quat::from_mat3(&Mat3::from_cols(y.cross(z), y, z)))
@@ -239,7 +241,6 @@ fn trunk(act: &Act, high: f32) -> (Transform, Transform) {
 
 /// Everything in its place.
 pub fn pose(act: &Act) -> Pose {
-    let gun_of = armoury::build(CARBINE);
     let speed = act.way.length();
     let side = [1.0f32, -1.0];
 
@@ -284,8 +285,50 @@ pub fn pose(act: &Act) -> Pose {
         pose[leg + 2] = Transform::from_translation(foot).with_rotation(around * Quat::from_rotation_y(out) * Quat::from_rotation_x(-toes));
     }
 
-    // The gun: at the shoulder, or before the belly, muzzle down.
-    let step = (TAU * act.phase).sin() * act.go * (0.03 + 0.02 * speed);
+    let arms = arms(act, chest);
+    pose[GUN] = arms.gun;
+    pose[MAGAZINE] = arms.magazine;
+    for k in 0..2 {
+        let shoulder = chest.transform_point(SHOULDER * Vec3::new(side[k], 1.0, 1.0));
+        let (wrist, out) = (arms.wrists[k], arms.out[k]);
+        let elbow = joint(shoulder, wrist, UPPER, FORE, out);
+        let arm = ARMS[k];
+        pose[arm] = hung(shoulder, elbow, -out);
+        pose[arm + 1] = hung(elbow, wrist, -out);
+        pose[arm + 2] = arms.hands[k];
+    }
+
+    // The head stays level, and goes down to the sight.
+    let neck = chest.transform_point(NECK + Vec3::new(0.018, -0.020, -0.030) * arms.cheek);
+    let turn = gaze(act, arms.cheek);
+    pose[HEAD] = Transform::from_translation(neck + turn * Vec3::Y * 0.11).with_rotation(turn);
+    pose
+}
+
+/// How the head is turned: where they look, over to the stock when that is at
+/// the cheek.
+pub fn gaze(act: &Act, cheek: f32) -> Quat {
+    Quat::from_euler(EulerRot::YXZ, act.look.x, act.look.y - 0.5 * act.flinch.x, -0.13 * cheek + 0.6 * act.flinch.y)
+}
+
+/// The gun and what holds it, right hand first.
+pub struct Arms {
+    pub gun: Transform,
+    pub magazine: Transform,
+    /// In the frames of [`armoury::glove`] and [`armoury::cradle`].
+    pub hands: [Transform; 2],
+    /// Where the forearms end, and which way the elbows go.
+    pub wrists: [Vec3; 2],
+    pub out: [Vec3; 2],
+    /// How far the cheek is down on the stock, 0 to 1.
+    pub cheek: f32,
+}
+
+/// What the arms do before this chest.
+pub fn arms(act: &Act, chest: Transform) -> Arms {
+    let gun_of = armoury::build(CARBINE);
+    // At the shoulder, or before the belly, muzzle down.
+    let step = (TAU * act.phase).sin() * act.go * (0.03 + 0.02 * act.way.length());
     let low = {
         let turn = chest.rotation * Quat::from_euler(EulerRot::YXZ, 0.62 + step, -0.62, 0.30);
         Transform::from_translation(chest.transform_point(Vec3::new(0.135, 0.060 + 0.2 * step.abs(), -0.215))).with_rotation(turn)
@@ -296,7 +339,6 @@ pub fn pose(act: &Act) -> Pose {
     raised *= 1.0 - 0.45 * tilt;
     let mut gun = blend(low, shouldered(chest, act.pitch, act.kick), raised);
     gun.rotation *= Quat::from_euler(EulerRot::YXZ, 0.15 * tilt, 0.42 * tilt, -0.35 * tilt);
-    pose[GUN] = gun;
 
     let right = gun * gun_of.grip;
     // The left hand lets go for a new magazine, from a pouch on the chest.
@@ -313,30 +355,14 @@ pub fn pose(act: &Act) -> Pose {
             magazine = hand * Transform::from_matrix(grasp.to_matrix().inverse() * pivot.to_matrix());
         }
     }
-    pose[MAGAZINE] = magazine;
-    for (k, (hand, wrist, out)) in [
-        (right, armoury::wrist(true, armoury::GRIP), Vec3::new(0.75, -1.0, 0.25)),
-        (left, armoury::cradle_wrist(), Vec3::new(-0.55, -1.0, -0.1)),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let shoulder = chest.transform_point(SHOULDER * Vec3::new(side[k], 1.0, 1.0));
-        let wrist = hand.transform_point(wrist);
-        let out = chest.rotation * out;
-        let elbow = joint(shoulder, wrist, UPPER, FORE, out);
-        let arm = ARMS[k];
-        pose[arm] = hung(shoulder, elbow, -out);
-        pose[arm + 1] = hung(elbow, wrist, -out);
-        pose[arm + 2] = hand;
+    Arms {
+        gun,
+        magazine,
+        hands: [right, left],
+        wrists: [right.transform_point(armoury::wrist(true, armoury::GRIP)), left.transform_point(armoury::cradle_wrist())],
+        out: [chest.rotation * Vec3::new(0.75, -1.0, 0.25), chest.rotation * Vec3::new(-0.55, -1.0, -0.1)],
+        cheek: raised * (1.0 - tilt),
     }
-
-    // The head stays level, and goes down to the sight.
-    let cheek = raised * (1.0 - tilt);
-    let neck = chest.transform_point(NECK + Vec3::new(0.018, -0.020, -0.030) * cheek);
-    let turn = Quat::from_euler(EulerRot::YXZ, act.look.x, act.look.y - 0.5 * act.flinch.x, -0.13 * cheek + 0.6 * act.flinch.y);
-    pose[HEAD] = Transform::from_translation(neck + turn * Vec3::Y * 0.11).with_rotation(turn);
-    pose
 }
 
 /// Every part that is sculpted, once.
@@ -355,6 +381,31 @@ const COARSE: f32 = 2.6;
 
 /// To be drawn: the part, and the same for the distance.
 pub fn part(part: Part) -> (Drawn, Faraway) {
+    let (near, far) = match held(part) {
+        Some(held) => held,
+        None => ALL[PARTS.iter().position(|p| *p == part).unwrap()].clone(),
+    };
+    (Drawn(near), Faraway(far))
+}
+
+/// What a real body wears and holds in this place, if anything.
+pub fn gear(part: Part) -> Option<(Drawn, Faraway)> {
+    const WORN: [Part; 5] = [Part::Pelvis, Part::Chest, Part::Head, Part::Thigh(true), Part::Shin];
+    static ALL: LazyLock<Vec<(Arc<Model>, Arc<Model>)>> = LazyLock::new(|| {
+        std::thread::scope(|scope| {
+            let jobs = WORN.map(|p| scope.spawn(move || (Arc::new(worn(p, 1.0)), Arc::new(worn(p, COARSE)))));
+            jobs.into_iter().map(|job| job.join().unwrap()).collect()
+        })
+    });
+    if matches!(part, Part::RightHand | Part::LeftHand | Part::Gun | Part::Magazine) {
+        return Some(self::part(part));
+    }
+    let (near, far) = ALL[WORN.iter().position(|p| *p == part)?].clone();
+    Some((Drawn(near), Faraway(far)))
+}
+
+/// The gun and its magazine, near and far.
+fn held(part: Part) -> Option<(Arc<Model>, Arc<Model>)> {
     /// The carbine's outline: from further away nobody counts its screws.
     static OUTLINE: LazyLock<Arc<Model>> = LazyLock::new(|| {
         let mut shape = Shape::default();
@@ -371,12 +422,11 @@ pub fn part(part: Part) -> (Drawn, Faraway) {
         Arc::new(Model::one(Finish::Polymer, shape))
     });
     let [gun, magazine] = armoury::parted(CARBINE);
-    let (near, far) = match part {
-        Part::Gun => (gun, OUTLINE.clone()),
-        Part::Magazine => (magazine.clone(), magazine),
-        _ => ALL[PARTS.iter().position(|p| *p == part).unwrap()].clone(),
-    };
-    (Drawn(near), Faraway(far))
+    match part {
+        Part::Gun => Some((gun, OUTLINE.clone())),
+        Part::Magazine => Some((magazine.clone(), magazine)),
+        _ => None,
+    }
 }
 
 struct Dyes {
@@ -403,8 +453,7 @@ fn make(part: Part, rough: f32) -> Model {
         Part::Pelvis => return Model::one(Finish::Cloth, pelvis(&dye).shape(CELL * rough)),
         Part::Chest => {
             *model.of(Finish::Cloth) = chest(&dye).shape(CELL * rough);
-            // The radio's aerial, too thin for clay.
-            model.of(Finish::Rubber).bar(Vec3::new(-0.150, 0.17, 0.12), Vec3::new(-0.165, 0.50, 0.15), 0.005, 0.003, 6, dye.black);
+            aerial(&mut model, &dye);
         }
         Part::Head => head(&dye, &mut model, rough),
         Part::Upper => {
@@ -448,6 +497,44 @@ fn make(part: Part, rough: f32) -> Model {
     model
 }
 
+/// The radio's aerial, too thin for clay.
+fn aerial(model: &mut Model, dye: &Dyes) {
+    model.of(Finish::Rubber).bar(Vec3::new(-0.150, 0.17, 0.12), Vec3::new(-0.165, 0.50, 0.15), 0.005, 0.003, 6, dye.black);
+}
+
+/// Of a part, what a real body wears over its clothes.
+fn worn(part: Part, rough: f32) -> Model {
+    let mut model = Model::default();
+    let dye = dyes();
+    let v = Vec3::new;
+    let mut c = Clay { folds: (0.002, 0.06), ..default() };
+    match part {
+        Part::Pelvis => {
+            c.color = dye.strap;
+            c.egg(v(0.0, 0.095, 0.002), v(0.176, 0.030, 0.136), 0.0);
+            c.both = true;
+            c.color = dye.vest * 0.8;
+            c.slab(v(0.162, 0.080, 0.040), v(0.030, 0.055, 0.046), 0.012, 0.004);
+        }
+        Part::Chest => {
+            vest(&mut c, &dye);
+            aerial(&mut model, &dye);
+        }
+        Part::Head => {
+            helmet(&dye, &mut model, rough);
+            return model;
+        }
+        Part::Thigh(right) => holster(&mut c, &dye, if right { 1.0 } else { -1.0 }),
+        Part::Shin => {
+            c.color = dye.strap;
+            pad(&mut c);
+        }
+        _ => {}
+    }
+    model.of(Finish::Cloth).append(&c.shape(0.012 * rough), Transform::IDENTITY);
+    model
+}
+
 /// The hips, the belt and what hangs on it.
 fn pelvis(dye: &Dyes) -> Clay {
     // As the chest sees it, whose middle is so much higher.
@@ -477,7 +564,13 @@ fn chest(dye: &Dyes) -> Clay {
     c.cone(v(0.03, 0.31, 0.015), v(0.13, 0.245, 0.015), 0.036, 0.030, 0.05);
     c.both = false;
     c.cone(v(0.0, 0.24, 0.012), v(0.0, 0.335, 0.004), 0.072, 0.064, 0.02);
+    vest(&mut c, dye);
+    c
+}
 
+/// All that is worn over the shirt.
+fn vest(c: &mut Clay, dye: &Dyes) {
+    let v = Vec3::new;
     // The vest: plates before and behind, straps over the shoulders.
     c.color = dye.vest;
     c.slab(v(0.0, 0.065, -0.118), v(0.138, 0.155, 0.030), 0.022, 0.008);
@@ -507,7 +600,6 @@ fn chest(dye: &Dyes) -> Clay {
     c.slab(v(0.0, -0.010, 0.245), v(0.080, 0.062, 0.020), 0.014, 0.004);
     c.color = dye.cloth * 0.8;
     c.cone(v(-0.105, 0.225, 0.190), v(0.105, 0.225, 0.190), 0.038, 0.038, 0.006);
-    c
 }
 
 fn thigh(c: &mut Clay, dye: &Dyes, side: f32, holster: bool) {
@@ -518,14 +610,25 @@ fn thigh(c: &mut Clay, dye: &Dyes, side: f32, holster: bool) {
     c.egg(v(0.0, -0.19, -0.022), Vec3::new(0.072, 0.15, 0.064), 0.03);
     // A pocket on the outside, or the pistol.
     if holster {
-        c.color = dye.strap;
-        c.slab(v(0.092, -0.17, -0.005), Vec3::new(0.018, 0.085, 0.040), 0.012, 0.004);
-        c.egg(v(0.0, -0.17, 0.0), Vec3::new(0.092, 0.016, 0.092), 0.003);
-        c.color = dye.black;
-        c.slab(v(0.094, -0.075, 0.018), Vec3::new(0.014, 0.036, 0.024), 0.008, 0.003);
+        self::holster(c, dye, side);
     } else {
         c.slab(v(0.074, -0.22, 0.0), Vec3::new(0.022, 0.075, 0.058), 0.014, 0.008);
     }
+}
+
+fn holster(c: &mut Clay, dye: &Dyes, side: f32) {
+    let v = |x: f32, y: f32, z: f32| Vec3::new(x * side, y, z);
+    c.color = dye.strap;
+    c.slab(v(0.092, -0.17, -0.005), Vec3::new(0.018, 0.085, 0.040), 0.012, 0.004);
+    c.egg(v(0.0, -0.17, 0.0), Vec3::new(0.092, 0.016, 0.092), 0.003);
+    c.color = dye.black;
+    c.slab(v(0.094, -0.075, 0.018), Vec3::new(0.014, 0.036, 0.024), 0.008, 0.003);
+}
+
+/// Before the knee.
+fn pad(c: &mut Clay) {
+    c.slab(Vec3::new(0.0, -0.005, -0.056), Vec3::new(0.050, 0.070, 0.020), 0.018, 0.006);
+    c.egg(Vec3::new(0.0, -0.045, 0.0), Vec3::new(0.064, 0.010, 0.066), 0.003);
 }
 
 fn shin(c: &mut Clay, dye: &Dyes) {
@@ -539,8 +642,7 @@ fn shin(c: &mut Clay, dye: &Dyes) {
     c.color = dye.black;
     c.cone(v(0.0, -0.29, 0.004), v(0.0, -SHIN, 0.0), 0.047, 0.043, 0.004);
     c.color = dye.strap;
-    c.slab(v(0.0, -0.005, -0.056), Vec3::new(0.050, 0.070, 0.020), 0.018, 0.006);
-    c.egg(v(0.0, -0.045, 0.0), Vec3::new(0.064, 0.010, 0.066), 0.003);
+    pad(c);
 }
 
 fn boot(c: &mut Clay) {
@@ -564,7 +666,22 @@ fn head(dye: &Dyes, model: &mut Model, rough: f32) {
     mask.egg(v(0.0, -0.052, -0.086), v(0.026, 0.010, 0.012), 0.014);
     mask.cone(v(0.0, -0.19, 0.020), v(0.0, -0.05, 0.014), 0.066, 0.054, 0.03);
     *model.of(Finish::Cloth) = mask.shape(0.0075 * rough);
+    helmet(dye, model, rough);
 
+    let mut hard = Clay { color: dye.black, ..default() };
+    // The frame of the goggles and their band.
+    hard.egg(v(0.0, 0.022, -0.046), v(0.079, 0.036, 0.062), 0.0);
+    model.of(Finish::Polymer).append(&hard.shape(0.006 * rough), Transform::IDENTITY);
+
+    let mut lens = Clay { color: srgb(0.10, 0.075, 0.05), ..default() };
+    lens.egg(v(0.0, 0.022, -0.053), v(0.072, 0.030, 0.064), 0.0);
+    lens.cut(v(0.0, 0.0, 0.060), v(0.2, 0.2, 0.098), 0.0, 0.001);
+    *model.of(Finish::Glossy) = lens.shape(0.0065 * rough);
+}
+
+/// The helmet, ear pieces and a microphone.
+fn helmet(dye: &Dyes, model: &mut Model, rough: f32) {
+    let v = Vec3::new;
     let mut shell = Clay { color: dye.cloth * 0.85, folds: (0.0008, 0.03), ..default() };
     shell.egg(v(0.0, 0.050, 0.014), v(0.113, 0.112, 0.134), 0.0);
     // Open before the face and over the ears, deep at the neck.
@@ -576,11 +693,9 @@ fn head(dye: &Dyes, model: &mut Model, rough: f32) {
     shell.both = false;
     shell.slab(v(0.0, 0.118, -0.108), v(0.021, 0.024, 0.014), 0.006, 0.004);
     shell.slab(v(0.0, 0.085, 0.145), v(0.034, 0.024, 0.012), 0.006, 0.004);
-    *model.of(Finish::Cloth) = std::mem::take(model.of(Finish::Cloth)).with(&shell.shape(0.0085 * rough), Transform::IDENTITY);
+    model.of(Finish::Cloth).append(&shell.shape(0.0085 * rough), Transform::IDENTITY);
 
     let mut hard = Clay { color: dye.black, ..default() };
-    // The frame of the goggles and their band, ear pieces, a microphone.
-    hard.egg(v(0.0, 0.022, -0.046), v(0.079, 0.036, 0.062), 0.0);
     hard.both = true;
     hard.color = srgb(0.16, 0.16, 0.14);
     hard.egg(v(0.082, 0.002, 0.018), v(0.024, 0.042, 0.034), 0.004);
@@ -589,12 +704,7 @@ fn head(dye: &Dyes, model: &mut Model, rough: f32) {
     hard.cone(v(0.052, -0.088, -0.012), v(0.0, -0.106, -0.045), 0.007, 0.008, 0.004);
     hard.both = false;
     hard.cone(v(-0.085, -0.020, 0.0), v(-0.045, -0.055, -0.090), 0.0055, 0.0065, 0.002);
-    *model.of(Finish::Polymer) = hard.shape(0.006 * rough);
-
-    let mut lens = Clay { color: srgb(0.10, 0.075, 0.05), ..default() };
-    lens.egg(v(0.0, 0.022, -0.053), v(0.072, 0.030, 0.064), 0.0);
-    lens.cut(v(0.0, 0.0, 0.060), v(0.2, 0.2, 0.098), 0.0, 0.001);
-    *model.of(Finish::Glossy) = lens.shape(0.0065 * rough);
+    model.of(Finish::Polymer).append(&hard.shape(0.006 * rough), Transform::IDENTITY);
 }
 
 #[cfg(test)]

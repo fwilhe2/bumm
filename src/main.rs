@@ -15,6 +15,7 @@ mod lift;
 mod look;
 mod menu;
 mod mission;
+mod people;
 mod player;
 mod props;
 mod scenery;
@@ -86,6 +87,7 @@ fn main() {
             tuning::PanelPlugin,
             sky::SkyPlugin,
             look::LookPlugin,
+            people::PeoplePlugin,
             player::EyesPlugin,
             viewmodel::ViewmodelPlugin,
             effects::EffectsPlugin,

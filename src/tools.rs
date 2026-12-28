@@ -13,6 +13,9 @@
 //! - `BUMM_SIZE=1920x1080`, `BUMM_QUALITY=low|medium|high`,
 //!   `BUMM_MOOD=afternoon|sunset|overcast|night`, `BUMM_SOUND=off`.
 //!
+//! - `BUMM_PEOPLE=clay` leaves the opponents without real bodies. With them,
+//!   pictures and measuring wait until all are made.
+//!
 //! Such runs drop what real hands do meanwhile, and are silent.
 
 use std::time::{Duration, Instant};
@@ -80,6 +83,11 @@ pub fn floats<const N: usize>(name: &str) -> Option<[f32; N]> {
 /// A run that goes by itself.
 pub fn scripted() -> bool {
     ["BUMM_SHOT", "BUMM_KEYS", "BUMM_BENCH"].into_iter().any(|v| std::env::var_os(v).is_some())
+}
+
+/// A run for pictures or for measuring.
+pub fn watched() -> bool {
+    ["BUMM_SHOT", "BUMM_BENCH"].into_iter().any(|v| std::env::var_os(v).is_some())
 }
 
 pub struct ToolsPlugin;

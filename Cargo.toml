@@ -33,6 +33,10 @@ bevy_egui = { version = "0.43.2", default-features = false, features = ["render"
 epaint_default_fonts = "0.36.2"
 serde = { version = "1", features = ["derive"] }
 ron = "0.12"
+# The opponents' bodies. Exactly this version: the packages that
+# scripts/fetch-packs.sh gets belong to it. Its painter, `infinite_props`, is
+# C++ under the MPL-2.0, see THIRD-PARTY.md.
+bevy_human = "=1.0.0"
 
 # Dependencies are optimised, otherwise physics and rendering crawl in debug
 # builds. Our crate is small: optimised too, it stays cheap on a slow CPU.
