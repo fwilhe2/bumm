@@ -69,7 +69,7 @@ pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, build).add_systems(Update, (write, cross, cover, (point, warn, sides).after(crate::player::Looking)));
+        app.add_systems(Startup, build).add_systems(Update, (fit, write, cross, cover, (point, warn, sides).after(crate::player::Looking)));
     }
 }
 
@@ -130,6 +130,18 @@ fn build(mut commands: Commands, mut fonts: ResMut<Assets<Font>>, mut images: Re
     commands.spawn((Pointer, Text::default(), font(15.0), TextColor(Color::srgba(1.0, 0.85, 0.35, 0.9)), TextShadow { offset: Vec2::splat(1.5), color: Color::srgba(0.0, 0.0, 0.0, 0.7) }, Visibility::Hidden, Node { position_type: PositionType::Absolute, ..default() }));
 }
 
+/// All that is written over the picture, the menu too, is as large as the
+/// window has room for: for a full screen seen from the sofa, or a small one.
+/// Whatever is placed by the window's size has to be divided by it.
+fn fit(window: Single<&Window>, mut scale: ResMut<UiScale>) {
+    let fits = (window.width() / 1280.0).min(window.height() / 720.0);
+    // In steps, or every size has letters of its own.
+    let fits = ((fits * 20.0).round() / 20.0).clamp(0.4, 4.0);
+    if scale.0 != fits {
+        scale.0 = fits;
+    }
+}
+
 fn write(player: Single<(&Player, &Arsenal, &Lifter)>, device: Res<Device>, tuning: Res<Tuning>, chosen: Res<Chosen>, place: Res<Place>, mission: Res<Mission>, time: Res<Time<Virtual>>, kinds: Query<&Kind>, mut texts: Query<(&Piece, &mut Text)>) {
     let (player, arsenal, lifter) = *player;
     for (piece, mut text) in &mut texts {
@@ -181,6 +193,7 @@ fn write(player: Single<(&Player, &Arsenal, &Lifter)>, device: Res<Device>, tuni
 
 fn cross(
     time: Res<Time>,
+    scale: Res<UiScale>,
     window: Single<&Window>,
     camera: Single<&Projection, With<Camera3d>>,
     player: Single<(Entity, &Player, &Arsenal, &Lifter)>,
@@ -215,7 +228,7 @@ fn cross(
         mark.0 = if *kill > 0.0 { Color::srgba(1.0, 0.16, 0.08, kill.sqrt()) } else { Color::srgba(1.0, 1.0, 1.0, *hit) };
     }
     let fov = if let Projection::Perspective(p) = *camera { p.fov } else { 1.0 };
-    let gap = arsenal.scatter.to_radians() / fov * window.height() + 8.0;
+    let gap = arsenal.scatter.to_radians() / fov * window.height() / scale.0 + 8.0;
     // Sights at the eye need no crosshair.
     let shown = if player.dead.is_some() || lifter.carries().is_some() { 0.0 } else { 0.85 * (1.0 - arsenal.aimed * 1.4).max(0.0) };
     let shown = if arsenal.spec(&tuning).is_none() { 0.85 } else { shown };
@@ -259,7 +272,7 @@ fn sides(player: Single<&Player>, camera: Single<&Transform, With<Camera3d>>, mu
 }
 
 /// Tells of a grenade close by, and which way it lies.
-fn warn(window: Single<&Window>, player: Single<Entity, With<Player>>, camera: Single<&Transform, With<Camera3d>>, fuses: Query<(&Fuse, &Transform, &Kind), Without<Camera3d>>, danger: Single<(&mut Node, &mut Text, &mut Visibility), With<Danger>>) {
+fn warn(window: Single<&Window>, scale: Res<UiScale>, player: Single<Entity, With<Player>>, camera: Single<&Transform, With<Camera3d>>, fuses: Query<(&Fuse, &Transform, &Kind), Without<Camera3d>>, danger: Single<(&mut Node, &mut Text, &mut Visibility), With<Danger>>) {
     let (mut node, mut text, mut shown) = danger.into_inner();
     let near = fuses
         .iter()
@@ -280,13 +293,13 @@ fn warn(window: Single<&Window>, player: Single<Entity, With<Player>>, camera: S
     if text.0 != says {
         text.0 = says;
     }
-    node.left = px(window.width() / 2.0 + way.x * 240.0 - 60.0);
-    node.top = px(window.height() / 2.0 - way.y * 240.0 - 10.0);
+    node.left = px(window.width() / scale.0 / 2.0 + way.x * 240.0 - 60.0);
+    node.top = px(window.height() / scale.0 / 2.0 - way.y * 240.0 - 10.0);
 }
 
 /// The marker over what is to be done next; at the screen's edge if that
 /// is out of sight.
-fn point(mission: Res<Mission>, window: Single<&Window>, camera: Single<(&Transform, &Projection), With<Camera3d>>, pointer: Single<(&mut Node, &mut Text, &mut Visibility), With<Pointer>>) {
+fn point(mission: Res<Mission>, window: Single<&Window>, scale: Res<UiScale>, camera: Single<(&Transform, &Projection), With<Camera3d>>, pointer: Single<(&mut Node, &mut Text, &mut Visibility), With<Pointer>>) {
     let (mut node, mut text, mut shown) = pointer.into_inner();
     let (eye, projection) = *camera;
     let (Some(to), Projection::Perspective(lens)) = (mission.marker, projection) else {
@@ -296,7 +309,7 @@ fn point(mission: Res<Mission>, window: Single<&Window>, camera: Single<(&Transf
     shown.set_if_neq(Visibility::Inherited);
     let local = eye.rotation.inverse() * (to + Vec3::Y * 0.6 - eye.translation);
     let half = (lens.fov / 2.0).tan();
-    let size = Vec2::new(window.width(), window.height());
+    let size = Vec2::new(window.width(), window.height()) / scale.0;
     // 1 is the upper edge; behind the eye it goes to the near side.
     let mut at = Vec2::new(local.x, local.y) / (local.z.abs().max(0.1) * half);
     let edge = Vec2::new(size.x / size.y - 0.22, 0.84);

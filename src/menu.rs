@@ -5,19 +5,25 @@ use bevy::prelude::*;
 
 use crate::{
     controls::Playing,
+    lens::Quality,
     mission::{Mission, Place},
+    photo::Photo,
+    settings::{Best, clock},
+    sound::Muted,
 };
 
 /// Which place is chosen, but not gone to yet.
 #[derive(Resource)]
 pub struct Menu {
     pub chosen: Place,
+    /// Whether it says who made what, instead.
+    pub credits: bool,
 }
 
 /// The first level: that is where a new game begins.
 impl Default for Menu {
     fn default() -> Self {
-        Self { chosen: Place(1) }
+        Self { chosen: Place(1), credits: false }
     }
 }
 
@@ -47,6 +53,24 @@ const HELP: &str = "                 mouse + keys      keys alone         Xbox p
  F1 numbers to play with   F2 how well it is drawn   F5 start the place again   F11 full screen
  O another sky             M no sound";
 
+/// Whoever passes on a built bumm has to say what the MPL-2.0 is for, and
+/// where its source is: see THIRD-PARTY.md.
+const CREDITS: &str = "bumm is made with
+
+ Bevy, avian, egui and many other crates    licenses/crates.md has them all
+ bevy-human 1.0.0, by jakubczachor          the opponents' bodies; MIT
+ Infinite Props runtime 2.2.0               what paints them; MPL-2.0, its source is at
+                                            https://crates.io/crates/infinite_props/2.2.0
+ MakeHuman                                  the shape of the bodies; CC0
+ Quaternius, Universal Animation Library    how they move; CC0
+ Hack                                       these letters; MIT and Bitstream Vera's license
+
+ bumm itself is under the MIT license or the Apache License 2.0, as you like.
+ THIRD-PARTY.md and the folder licenses have all the terms.
+
+
+ Esc, Enter, a click, A: back";
+
 #[derive(Component)]
 struct Page;
 
@@ -66,10 +90,13 @@ fn build(mut commands: Commands) {
     commands.spawn((Page, node, GlobalZIndex(5), BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.74)), Visibility::Hidden)).with_child((Words, Text::default(), TextFont { font_size: FontSize::Px(16.0), ..default() }));
 }
 
-fn page(menu: &Menu, place: Place, mission: &Mission) -> String {
+fn page(menu: &Menu, place: Place, mission: &Mission, best: &Best, now: &str) -> String {
+    if menu.credits {
+        return CREDITS.into();
+    }
     let mut text = if mission.over {
-        let (min, sec) = (mission.time as u32 / 60, mission.time as u32 % 60);
-        format!("{}: done\n\n time {min}:{sec:02}    opponents {} of {}    died {}\n\n", place.name(), mission.fallen, mission.posted, mission.deaths)
+        let record = if best.fresh { "    the best so far" } else { "" };
+        format!("{}: done\n\n time {}{record}    opponents {} of {}    died {}\n\n", place.name(), clock(mission.time), mission.fallen, mission.posted, mission.deaths)
     } else if mission.time == 0.0 {
         "bumm\n\n".into()
     } else {
@@ -79,16 +106,19 @@ fn page(menu: &Menu, place: Place, mission: &Mission) -> String {
         let p = Place(i);
         let mark = if p == menu.chosen { ">" } else { " " };
         let here = if p == place && mission.time > 0.0 && !mission.over { "   (you are here)" } else { "" };
-        text += &format!(" {mark} {}{here}\n", p.name());
+        let time = best.of(p).map_or(String::new(), |t| format!("   best {}", clock(t)));
+        text += &format!(" {mark} {}{time}{here}\n", p.name());
     }
     let go = if menu.chosen == place && !mission.over && mission.time > 0.0 { "go on" } else { "start" };
-    text + &format!("\n Up, down: choose     Enter, a click, A: {go}\n\n\n{HELP}")
+    let photo = if mission.time > 0.0 { "     P, Y: take pictures" } else { "" };
+    text + &format!("\n Up, down, wheel: choose     Enter, a click, A: {go}{photo}     L, X: who made what\n\n\n{HELP}\n\n {now}")
 }
 
-fn write(playing: Res<Playing>, menu: Res<Menu>, place: Res<Place>, mission: Res<Mission>, mut shown: Single<&mut Visibility, With<Page>>, mut words: Single<&mut Text, With<Words>>) {
-    shown.set_if_neq(if playing.0 { Visibility::Hidden } else { Visibility::Inherited });
+fn write(playing: Res<Playing>, menu: Res<Menu>, place: Res<Place>, mission: Res<Mission>, photo: Res<Photo>, best: Res<Best>, quality: Res<Quality>, muted: Res<Muted>, mut shown: Single<&mut Visibility, With<Page>>, mut words: Single<&mut Text, With<Words>>) {
+    shown.set_if_neq(if playing.0 || photo.on { Visibility::Hidden } else { Visibility::Inherited });
     if !playing.0 {
-        let new = page(&menu, *place, &mission);
+        let now = format!("{}, sound: {}", quality.name(), if muted.0 { "off" } else { "on" });
+        let new = page(&menu, *place, &mission, &best, &now);
         if words.0 != new {
             words.0 = new;
         }

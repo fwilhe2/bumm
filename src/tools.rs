@@ -20,8 +20,10 @@
 //!
 //! - `BUMM_PEOPLE=clay` leaves the opponents without real bodies. With them,
 //!   pictures and measuring wait until all are made.
+//! - `BUMM_PICTURES=dir`: where the photo mode puts its pictures.
 //!
-//! Such runs drop what real hands do meanwhile, and are silent.
+//! Such runs drop what real hands do meanwhile, are silent, and
+//! neither use nor change what is kept in `saves/`.
 
 use std::{
     collections::HashMap,

@@ -9,11 +9,13 @@ use bevy::{
     pbr::{ContactShadows, ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel},
     post_process::{effect_stack::ChromaticAberration, motion_blur::MotionBlur},
     prelude::*,
+    render::{render_resource::{TextureFormat, TextureFormatFeatureFlags}, renderer::RenderAdapter},
 };
+use serde::{Deserialize, Serialize};
 
 use crate::{mission::Mission, player::Player, sky::Mood, tuning::Tuning};
 
-#[derive(Resource, Clone, Copy, PartialEq, Eq, PartialOrd, Debug, Default)]
+#[derive(Resource, Clone, Copy, PartialEq, Eq, PartialOrd, Debug, Default, Serialize, Deserialize)]
 pub enum Quality {
     /// Light, shadows from the sun, smooth edges.
     Low,
@@ -34,7 +36,7 @@ impl Quality {
         }
     }
 
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Quality::Low => "picture: low",
             Quality::Medium => "picture: medium",
@@ -76,6 +78,7 @@ fn grind(
     suns: Query<Entity, With<DirectionalLight>>,
     haze: Query<Entity, With<Haze>>,
     mut shadows: ResMut<DirectionalLightShadowMap>,
+    card: Option<Res<RenderAdapter>>,
     mut done: Local<Option<(Quality, Mood)>>,
 ) {
     let (Ok(camera), Ok(sun)) = (cameras.single(), suns.single()) else { return };
@@ -92,13 +95,17 @@ fn grind(
     // Every step of the shadows draws the place once more.
     let (steps, far) = if quality == Quality::Low { (2, 70.0) } else { (3, 110.0) };
     commands.entity(sun).insert(CascadeShadowConfigBuilder { num_cascades: steps, maximum_distance: far, first_cascade_far_bound: 9.0, ..default() }.build());
+    let two = card.is_some_and(|card| [TextureFormat::Rgba16Float, TextureFormat::Depth32Float].into_iter().all(|f| card.get_texture_format_features(f).flags.contains(TextureFormatFeatureFlags::MULTISAMPLE_X2)));
     let mut camera = commands.entity(camera);
     camera.remove::<(ContactShadows, ScreenSpaceAmbientOcclusion, TemporalAntiAliasing, ContrastAdaptiveSharpening, MotionBlur, VolumetricFog)>();
     camera.remove::<(DepthPrepass, NormalPrepass, MotionVectorPrepass)>();
     // Depth first pays for itself: nothing is painted that something hides.
     camera.insert(DepthPrepass);
     camera.insert(match quality {
-        Quality::Low => Msaa::Sample2,
+        // Every card can take four looks a pixel, but not every one two:
+        // there the game would quit.
+        Quality::Low if two => Msaa::Sample2,
+        Quality::Low => Msaa::Sample4,
         Quality::Medium => Msaa::Sample4,
         Quality::High => Msaa::Off,
     });

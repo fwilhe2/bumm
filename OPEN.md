@@ -88,11 +88,13 @@ on a Radeon 500 (Polaris 12) **on battery**, which slows it down:
 ## 4. Before it is passed on
 
 - `cargo test`, and look at `people.rs` in both states: with and without packs.
-- Run `scripts/fetch-packs.sh` once in a fresh clone.
+- `.github/workflows/release.yml` has not run yet: start it by hand before the
+  first tag. New ground are the C++ painter with MSVC and on macOS, and the
+  packages on Windows.
 - After a change of dependencies write `licenses/crates.md` anew. It takes
   several minutes of all cores; run it alone.
 - Whoever passes on a build names `infinite_props` (MPL-2.0) and its source,
-  see THIRD-PARTY.md. A place in the menu for that is missing.
+  see THIRD-PARTY.md. The menu does (`menu::CREDITS`): keep its version right.
 - `assets/humans` are changed files of bevy-human's repository. They are noted
   as MIT because its CC0 terms speak only of the packages.
 

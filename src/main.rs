@@ -13,14 +13,17 @@ mod items;
 mod lens;
 mod levels;
 mod lift;
+mod loading;
 mod look;
 mod menu;
 mod mission;
 mod people;
+mod photo;
 mod player;
 mod props;
 mod scenery;
 mod sculpt;
+mod settings;
 mod shapes;
 mod sky;
 mod sound;
@@ -100,6 +103,9 @@ fn main() {
             hud::HudPlugin,
             menu::MenuPlugin,
         ))
+        // The settings last: what was kept takes the place of what the
+        // others start with.
+        .add_plugins((loading::LoadingPlugin, photo::PhotoPlugin, settings::SettingsPlugin))
         // The softer shadow filter hangs some Intel graphics.
         .add_systems(PostStartup, |mut commands: Commands, cameras: Query<Entity, With<Camera3d>>| {
             for camera in &cameras {

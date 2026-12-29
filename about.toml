@@ -1,6 +1,7 @@
 # For licenses/crates.md, see THIRD-PARTY.md. What is allowed is in deny.toml.
 accepted = ["MIT", "Apache-2.0", "MIT-0", "Apache-2.0 WITH LLVM-exception", "0BSD", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "CC0-1.0", "Unlicense", "Unicode-3.0"]
-targets = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-apple-darwin"]
+# Those of .github/workflows/release.yml.
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-apple-darwin", "aarch64-apple-darwin", "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"]
 ignore-dev-dependencies = true
 ignore-build-dependencies = false
 

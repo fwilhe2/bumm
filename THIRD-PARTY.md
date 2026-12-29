@@ -24,7 +24,9 @@ and a `provenance.json`; the terms of all are in
 a built bumm has to say that `infinite_props` is in it, under the MPL-2.0, and
 where its source is: <https://crates.io/crates/infinite_props/2.2.0>. It holds
 for the files of that crate only, not for bumm's. Changed files of it would
-have to be published; bumm changes none.
+have to be published; bumm changes none. The menu says it (`L`), and the
+archives that `.github/workflows/release.yml` makes have this file and
+`licenses` in them.
 
 ## Crates
 

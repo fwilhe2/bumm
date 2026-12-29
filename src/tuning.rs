@@ -178,6 +178,11 @@ pub fn load(path: &std::path::Path) -> Result<Tuning, String> {
     ron::from_str(&text).map_err(|e| e.to_string())
 }
 
+/// Whether a preset was asked for by name.
+pub fn named() -> bool {
+    std::env::args().skip(1).any(|a| a.ends_with(".ron"))
+}
+
 /// What the game starts with.
 pub fn starting() -> Tuning {
     let named = std::env::args().skip(1).find(|a| a.ends_with(".ron"));

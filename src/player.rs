@@ -127,7 +127,7 @@ impl Plugin for EyesPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, open)
             .add_systems(Update, (look, rattle).chain().in_set(Looking))
-            .add_systems(PostUpdate, follow.in_set(Following).before(TransformSystems::Propagate));
+            .add_systems(PostUpdate, follow.in_set(Following).run_if(crate::photo::off).before(TransformSystems::Propagate));
     }
 }
 

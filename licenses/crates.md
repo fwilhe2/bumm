@@ -2,7 +2,7 @@
 
 Written by `cargo about generate about.hbs -o licenses/crates.md`; do not edit.
 
-- MIT License (MIT): 475
+- MIT License (MIT): 476
 - Unicode License v3 (Unicode-3.0): 23
 - Apache License 2.0 (Apache-2.0): 20
 - zlib License (Zlib): 6
@@ -6204,6 +6204,7 @@ SOFTWARE.
 - [windows-targets 0.52.6](https://github.com/microsoft/windows-rs)
 - [windows-threading 0.2.1](https://github.com/microsoft/windows-rs)
 - [windows 0.62.2](https://github.com/microsoft/windows-rs)
+- [windows_aarch64_msvc 0.52.6](https://github.com/microsoft/windows-rs)
 - [windows_x86_64_gnu 0.52.6](https://github.com/microsoft/windows-rs)
 - [windows_x86_64_msvc 0.52.6](https://github.com/microsoft/windows-rs)
 

@@ -12,7 +12,9 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 curl -fL --proto '=https' -o "$work/packs.zip" "$url"
-echo "$digest  $work/packs.zip" | sha256sum -c -
+# macOS may have only the second.
+if command -v sha256sum >/dev/null; then sum=sha256sum; else sum="shasum -a 256"; fi
+echo "$digest  $work/packs.zip" | $sum -c -
 unzip -q "$work/packs.zip" -d "$work"
 mkdir -p assets/packs
 # Only the revisions that assets/humans/*.human.json name.

@@ -14,8 +14,10 @@ use bevy::{
 };
 
 use crate::{
+    loading::Curtain,
     menu::Menu,
     mission::{Mission, Place, Travel},
+    photo::Photo,
     player::Player,
     tuning::{Panel, Tuning},
 };
@@ -113,7 +115,7 @@ impl Plugin for ControlsPlugin {
         app.init_resource::<Look>()
             .init_resource::<Device>()
             .insert_resource(Playing(crate::tools::scripted() || std::env::var_os("BUMM_LEVEL").is_some()))
-            .add_systems(PreUpdate, (pause, read, order).chain().after(bevy::input::InputSystems).after(crate::tools::press))
+            .add_systems(PreUpdate, (pause.run_if(not(any_with_component::<Curtain>)), read, order).chain().after(bevy::input::InputSystems).after(crate::tools::press))
             .add_systems(Update, full_screen);
     }
 }
@@ -133,6 +135,8 @@ fn pause(
     mut focused: Local<bool>,
     mut since: Local<f32>,
     real: Res<Time<Real>>,
+    scroll: Res<AccumulatedMouseScroll>,
+    mut photo: ResMut<Photo>,
 ) {
     if crate::tools::scripted() {
         return;
@@ -142,7 +146,10 @@ fn pause(
     // Someone going to another window comes back to a game that waited.
     let left = *focused && !cursor.1.focused;
     *focused = cursor.1.focused;
-    if playing.0 {
+    if photo.on {
+        // Its own keys, see `photo`; the game stays as it is.
+        *since = 0.0;
+    } else if playing.0 {
         playing.0 = !(toggled || left || mission.over);
         if !playing.0 {
             menu.chosen = if mission.over { place.next() } else { *place };
@@ -151,13 +158,21 @@ fn pause(
     } else {
         *since += real.delta_secs();
         let by = (keys.just_pressed(KeyCode::ArrowDown) || keys.just_pressed(KeyCode::KeyS) || pad(GamepadButton::DPadDown)) as i32 - (keys.just_pressed(KeyCode::ArrowUp) || keys.just_pressed(KeyCode::KeyW) || pad(GamepadButton::DPadUp)) as i32;
+        // The wheel too, so that a mouse alone will do.
+        let by = by - if panel.open || scroll.delta.y == 0.0 { 0 } else { scroll.delta.y.signum() as i32 };
         if by != 0 {
             menu.step(by);
         }
         // Whoever was still shooting when the level ended has not chosen.
         let chosen = *since > 0.6 && (keys.just_pressed(KeyCode::Enter) || pad(GamepadButton::South) || mouse.just_pressed(MouseButton::Left));
         let begun = mission.time > 0.0 && !mission.over;
-        if chosen {
+        if menu.credits {
+            menu.credits = !(chosen || toggled || keys.just_pressed(KeyCode::KeyL) || pad(GamepadButton::West));
+        } else if keys.just_pressed(KeyCode::KeyL) || pad(GamepadButton::West) {
+            menu.credits = !panel.open;
+        } else if mission.time > 0.0 && !panel.open && (keys.just_pressed(KeyCode::KeyP) || pad(GamepadButton::North)) {
+            *photo = Photo::begin();
+        } else if chosen {
             if menu.chosen != *place || !begun {
                 travels.write(Travel(menu.chosen));
             }
@@ -169,7 +184,7 @@ fn pause(
     if playing.0 == time.is_paused() {
         if playing.0 { time.unpause() } else { time.pause() }
     }
-    let locked = playing.0 && !panel.open && cursor.1.focused;
+    let locked = (playing.0 || photo.on) && !panel.open && cursor.1.focused;
     let mode = if locked { CursorGrabMode::Locked } else { CursorGrabMode::None };
     if cursor.0.grab_mode != mode {
         cursor.0.grab_mode = mode;
@@ -191,7 +206,7 @@ struct Kept {
 }
 
 /// A stick past its dead middle: slow near it, quick at the rim.
-fn stick(raw: Vec2, bend: f32) -> Vec2 {
+pub fn stick(raw: Vec2, bend: f32) -> Vec2 {
     let out = ((raw.length() - 0.18) / (0.97 - 0.18)).clamp(0.0, 1.0);
     raw.normalize_or_zero() * out.powf(bend)
 }

@@ -29,6 +29,12 @@ the code, but for the bodies of the opponents, which
 - **Moving**: run, slide, climb over cover. How much the view
   bobs is a number in the panel.
 
+![The yard at sunset](docs/yard.jpg)
+
+| | |
+|---|---|
+| ![The relay station](docs/relay-station.jpg) | ![A guard](docs/guard.jpg) |
+
 ## Run
 
     scripts/fetch-packs.sh
@@ -39,13 +45,49 @@ they are made of clay (`BUMM_PEOPLE=clay` does that too). At the first start
 the bodies are painted, which takes a while; then they are kept in
 `cache/humans`. A C++20 compiler is needed for that painter.
 
-The first build takes long. On Linux Bevy needs a few system libraries, see
-[its list](https://github.com/bevyengine/bevy/blob/main/docs/linux_dependencies.md).
+The first build takes long.
+
+### Build dependencies on Linux
+
+Besides Rust, the build needs a C and C++ toolchain, pkg-config and the headers
+of ALSA (sound), libudev (gamepads), X11 and Wayland with xkbcommon (windows).
+
+Debian and Ubuntu:
+
+    sudo apt install build-essential pkg-config libasound2-dev libudev-dev \
+        libx11-dev libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev
+
+Fedora:
+
+    sudo dnf install gcc gcc-c++ pkgconf-pkg-config alsa-lib-devel systemd-devel \
+        libX11-devel libxkbcommon-devel libxkbcommon-x11 wayland-devel
+
+### Ready-made builds
+
+The [releases](https://github.com/fwilhe2/bumm/releases) have the game for
+Linux, macOS and Windows, each for x86-64 and Arm, with all that the bodies
+need. Unpack it and start it from its own folder: `saves/`, `presets/` and
+`cache/` are looked for, and made, where it is started.
+
+    cd bumm-linux-x86_64 && ./bumm
+
+The Linux builds need glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40)
+and a Vulkan driver. The builds are not signed. macOS refuses them until
+`xattr -dr com.apple.quarantine bumm-macos-arm64`; Windows warns, and starts
+them after *More info*, *Run anyway*.
+
+`.github/workflows/release.yml` makes them: push a tag, and a while later there
+is a release.
+
+    git tag v0.1.0 && git push origin v0.1.0
+
+Started by hand (*Actions*, *Release*, *Run workflow*) it builds the same
+archives without releasing anything.
 
 ## Controls
 
 All three work at any time, without choosing one. The game starts with a menu:
-up and down choose a level or the yard, Enter, a click or A starts.
+up, down or the wheel choose a level or the yard, Enter, a click or A starts.
 
 | | mouse + keys | keys alone | Xbox pad |
 |---|---|---|---|
@@ -70,7 +112,17 @@ up and down choose a level or the yard, Enter, a click or A starts.
 with shade in every corner, light in the air and blur (`BUMM_QUALITY=high`).
 `F5` puts everything back, or starts the level again, `O` changes the sky, `M` mutes, `F11` is full
 screen. Without a mouse and with a pad the aim is helped a little; the panel
-has a number for that too.
+has a number for that too. Menu and numbers are as large as the window has room
+for.
+
+`P` in the pause (Y on the pad) is for taking pictures: menu, numbers and gun are
+gone, and the camera flies with W A S D, Q and E, or the sticks and bumpers.
+Enter, a click or A keeps what it sees in `saves/pictures/`. `L` (X) says who
+made what is in the game.
+
+How well it is drawn, full screen, sound, the numbers under *Controls and view*
+and the best time in each level are kept in `saves/settings.ron`. A time only
+counts with all other numbers as they are by default.
 
 ## For experiments
 
@@ -95,6 +147,7 @@ has a number for that too.
 | `src/armoury.rs`, `src/viewmodel.rs` | the guns' looks and movement |
 | `src/effects.rs`, `src/sound.rs`, `src/hud.rs` | what one sees and hears |
 | `src/lens.rs` | how well it is drawn |
+| `src/settings.rs`, `src/loading.rs`, `src/photo.rs` | what is kept, the screen before the first picture, taking pictures |
 
 A level is a map in `src/levels.rs`: a letter is a square of 2 × 2 m, and
 `common` says what each stands for; a level can have letters of its own.
@@ -114,5 +167,5 @@ body takes seconds to be made: until then its guard is made of clay.
 
 ## License
 
-MIT or Apache-2.0, as you like. What bumm uses of others, and under which
+[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), as you like. What bumm uses of others, and under which
 licenses, is in [THIRD-PARTY.md](THIRD-PARTY.md).
