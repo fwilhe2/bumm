@@ -2,7 +2,11 @@
 
 mod armoury;
 mod ballistics;
+mod bot;
+mod check;
 mod controls;
+mod draft;
+mod editor;
 mod effects;
 mod figure;
 mod foes;
@@ -19,6 +23,7 @@ mod menu;
 mod mission;
 mod people;
 mod photo;
+mod plan;
 mod player;
 mod props;
 mod scenery;
@@ -39,6 +44,7 @@ mod yard;
 use std::time::Duration;
 
 use avian3d::prelude::*;
+use bevy::time::TimeUpdateStrategy;
 use bevy::{light::{DirectionalLightShadowMap, ShadowFilteringMethod}, prelude::*, render::RenderPlugin, window::WindowResolution};
 
 /// Everything that happens, with or without anybody watching.
@@ -73,11 +79,80 @@ impl Plugin for SimPlugin {
     }
 }
 
+/// The game with nobody to see it, step by step.
+fn game(place: mission::Place) -> App {
+    let mut app = App::new();
+    app.insert_resource(place);
+    app.add_plugins((MinimalPlugins, TransformPlugin, SimPlugin)).insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(1.0 / 60.0)));
+    app.finish();
+    app.cleanup();
+    // Handing small systems to other threads takes longer than they do.
+    for (_, schedule) in app.world_mut().resource_mut::<Schedules>().iter_mut() {
+        schedule.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+    }
+    app
+}
+
+/// `bumm check level.ron…` says what is wrong with levels, `bumm bot
+/// level.ron` lets somebody play it. Whether that was all there was to do.
+fn command() -> bool {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some((what, files)) = args.split_first().filter(|a| a.0 == "check" || a.0 == "bot") else { return false };
+    let mut fine = true;
+    for file in files {
+        let level = match plan::read(file.as_ref()) {
+            Ok(level) => level,
+            Err(e) => {
+                println!("{file}: {e}");
+                fine = false;
+                continue;
+            }
+        };
+        let report = check::check(&level);
+        println!("{}: {} m, {} guards, {} of them later", level.name, report.route.len() * 2, report.guards, report.later);
+        for note in &report.notes {
+            fine &= !note.grave;
+            let at = note.at.map_or(String::new(), |(x, z)| format!(" at {x}, {z}"));
+            println!("  {}{at}: {}", if note.grave { "WRONG" } else { "hint" }, note.text);
+        }
+        if what == "bot" && report.playable() {
+            plan::set_trial(level);
+            // One after the other is chance: three of them, side by side.
+            let seeds = match std::env::var("BUMM_BOT").ok().and_then(|n| n.parse().ok()) {
+                Some(one) => one..=one,
+                None => 1..=3,
+            };
+            let runs: Vec<_> = seeds.map(|seed| std::thread::spawn(move || bot::play(mission::Place::TRIAL, seed, 1200.0, || true))).collect();
+            for out in runs.into_iter().filter_map(|r| r.join().ok()) {
+                println!("  the bot {}", out.words());
+                // Where it is hard: by squares of ten.
+                let mut hard: std::collections::BTreeMap<(i32, i32), f32> = Default::default();
+                out.hurts.iter().for_each(|((x, z), much)| *hard.entry((x / 10 * 10, z / 10 * 10)).or_default() += much);
+                println!("    died at {:?}; hurt about {}", out.deaths, hard.iter().map(|((x, z), much)| format!("{x},{z}: {much:.0}")).collect::<Vec<_>>().join("  "));
+            }
+        }
+    }
+    std::process::exit(if fine { 0 } else { 1 });
+}
+
 fn main() {
+    if command() {
+        return;
+    }
+    plan::refresh();
     let [w, h] = tools::floats::<2>("BUMM_SIZE").unwrap_or([1280.0, 720.0]);
     let window = Window { title: "bumm".into(), name: Some("bumm".into()), resolution: WindowResolution::new(w as u32, h as u32), ..default() };
-    // Behind the first menu lies the yard.
-    let place = mission::Place(tools::floats::<1>("BUMM_LEVEL").map_or(0, |[n]| n as usize));
+    // Behind the first menu lies the yard. A level can also be a file.
+    let mut place = mission::Place(tools::floats::<1>("BUMM_LEVEL").map_or(0, |[n]| n as usize));
+    if let Some(file) = std::env::var_os("BUMM_LEVEL").filter(|f| f.to_string_lossy().ends_with(".ron")) {
+        match plan::read(file.as_ref()) {
+            Ok(level) => {
+                plan::set_trial(level);
+                place = mission::Place::TRIAL;
+            }
+            Err(e) => eprintln!("could not read {}: {e}", file.display()),
+        }
+    }
     App::new()
         .insert_resource(place)
         .add_plugins(
@@ -102,6 +177,7 @@ fn main() {
             sound::SoundPlugin,
             hud::HudPlugin,
             menu::MenuPlugin,
+            editor::EditorPlugin,
         ))
         // The settings last: what was kept takes the place of what the
         // others start with.
@@ -117,17 +193,8 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    pub(crate) use super::game;
     use super::*;
-    use bevy::time::TimeUpdateStrategy;
-
-    pub fn game(place: mission::Place) -> App {
-        let mut app = App::new();
-        app.insert_resource(place);
-        app.add_plugins((MinimalPlugins, TransformPlugin, SimPlugin)).insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(1.0 / 60.0)));
-        app.finish();
-        app.cleanup();
-        app
-    }
 
     fn yard() -> App {
         game(mission::Place(0))
@@ -168,7 +235,7 @@ mod tests {
     /// Whoever only stands there and looks about is left alone.
     #[test]
     fn a_level_begins_in_peace() {
-        for level in 1..mission::Place::COUNT {
+        for level in 1..mission::Place::count() {
             let mut app = game(mission::Place(level));
             let mut seen = None;
             for k in 0..60 * 12 {

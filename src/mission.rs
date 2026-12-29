@@ -13,8 +13,9 @@ use crate::{
     controls::Intent,
     foes::{Foe, Post},
     guns::{Arsenal, Shooting},
-    levels::{self, LEVELS},
+    levels,
     lift::Lifter,
+    plan,
     player::{Begin, Player},
     props::{Fades, Loose},
     sky::Mood,
@@ -27,20 +28,29 @@ use crate::{
 /// Raised when the level is over.
 pub const EXIT: &str = "exit";
 
-/// Where the game is: 0 is the yard, the levels come after it.
+/// Where the game is: 0 is the yard, the levels come after it, and quite
+/// apart is what the editor tries.
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Place(pub usize);
 
 impl Place {
-    pub const COUNT: usize = LEVELS.len() + 1;
+    pub const TRIAL: Self = Self(usize::MAX);
+
+    pub fn count() -> usize {
+        plan::count() + 1
+    }
+
+    pub fn level(self) -> Option<&'static plan::Level> {
+        if self == Self::TRIAL { plan::trial() } else { plan::get(self.0.checked_sub(1)?) }
+    }
 
     pub fn name(self) -> &'static str {
-        self.0.checked_sub(1).map_or("The yard: nothing to do, everything to play with", |i| LEVELS[i].name)
+        self.level().map_or("The yard: nothing to do, everything to play with", |l| l.name)
     }
 
     /// Where to go from here; after the last level, back to the yard.
     pub fn next(self) -> Self {
-        Self((self.0 + 1) % Self::COUNT)
+        if self == Self::TRIAL { self } else { Self((self.0 + 1) % Self::count()) }
     }
 }
 
@@ -168,26 +178,26 @@ fn travel(
     }
     bullets.0.clear();
     time.set_relative_speed(1.0);
-    *place = Place(to.0 % Place::COUNT);
+    // What is no longer there is the yard.
+    *place = if to.level().is_some() { to } else { Place(0) };
     *mission = Mission::default();
-    let arms = match place.0.checked_sub(1) {
+    let arms = match place.level() {
         None => {
             yard::raise(&mut commands);
             *begin = Begin::default();
             Arsenal::default()
         }
-        Some(i) => {
-            let level = &LEVELS[i];
+        Some(level) => {
             begin.at = levels::build(&mut commands, level);
             begin.yaw = 0.0;
-            mission.steps = level.steps;
+            mission.steps = &level.steps;
             mission.say(level.name);
             if let Some(mut mood) = mood
                 && std::env::var_os("BUMM_MOOD").is_none()
             {
                 mood.set_if_neq(level.mood);
             }
-            Arsenal::carrying(level.arms)
+            Arsenal::carrying(&level.arms)
         }
     };
     let mut pitch = 0.0;

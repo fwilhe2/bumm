@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     lens::Quality,
-    levels::LEVELS,
     mission::{Mission, Place},
     sound::Muted,
     tuning::{ControlSpec, Tuning},
@@ -40,11 +39,12 @@ pub struct Best {
 
 impl Best {
     pub fn of(&self, place: Place) -> Option<f32> {
-        self.times.get(LEVELS.get(place.0.checked_sub(1)?)?.name).copied()
+        self.times.get(place.level()?.name).copied()
     }
 
     fn enter(&mut self, place: Place, time: f32) {
-        let Some(level) = place.0.checked_sub(1).and_then(|i| LEVELS.get(i)) else { return };
+        // What is only tried may begin anywhere.
+        let Some(level) = place.level().filter(|_| place != Place::TRIAL) else { return };
         self.fresh = self.of(place).is_none_or(|best| time < best);
         if self.fresh {
             self.times.insert(level.name.into(), time);

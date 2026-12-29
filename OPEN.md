@@ -1,4 +1,10 @@
-# Open items: real bodies for the guards
+# Open items
+
+The levels: guards who come later appear at their posts, so these have to be out
+of sight; the check only looks from where the marker leads. The bot never uses cover or grenades,
+and now and then gives up where a player would not.
+
+# Real bodies for the guards
 
 As of 28 December 2026. Delete what is done.
 

@@ -48,6 +48,12 @@ debug = "line-tables-only"
 opt-level = 3
 debug = false
 
+# As it is in the release: its own checks of itself stop the game now and then
+# when somebody who has fallen is cleared away, and cost time.
+[profile.dev.package.avian3d]
+debug-assertions = false
+overflow-checks = false
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

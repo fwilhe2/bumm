@@ -25,7 +25,7 @@ const BEHIND: f32 = 0.95;
 const EVERY: f32 = 0.7;
 
 /// Steps an A* takes at most before it gives up.
-const STEPS: usize = 9000;
+const STEPS: usize = 60_000;
 
 const AROUND: [(i32, i32); 8] = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)];
 
@@ -173,14 +173,17 @@ impl Ways {
             let (a, b) = ((c.0 - goal.0).unsigned_abs(), (c.1 - goal.1).unsigned_abs());
             10 * a.max(b) + 4 * a.min(b)
         };
-        let mut came: HashMap<Cell, (Cell, u32)> = HashMap::from([(start, (start, 0))]);
+        // By cell: from where, and how far.
+        let index = |c: Cell| (c.1 * self.wide + c.0) as usize;
+        let mut came: Vec<(Cell, u32)> = vec![((0, 0), u32::MAX); self.shut.len()];
+        came[index(start)] = (start, 0);
         let mut next = BinaryHeap::from([Reverse((guess(start), 0, start))]);
         let mut steps = 0;
         while let Some(Reverse((_, far, cell))) = next.pop() {
             if cell == goal {
                 break;
             }
-            if came[&cell].1 < far {
+            if came[index(cell)].1 < far {
                 continue;
             }
             steps += 1;
@@ -189,15 +192,18 @@ impl Ways {
             }
             for (to, more) in self.beside(cell) {
                 let far = far + more;
-                if came.get(&to).is_none_or(|c| far < c.1) {
-                    came.insert(to, (cell, far));
+                if far < came[index(to)].1 {
+                    came[index(to)] = (cell, far);
                     next.push(Reverse((far + guess(to), far, to)));
                 }
             }
         }
+        if came[index(goal)].1 == u32::MAX {
+            return None;
+        }
         let mut cells = vec![goal];
         while *cells.last()? != start {
-            cells.push(came.get(cells.last()?)?.0);
+            cells.push(came[index(*cells.last()?)].0);
         }
         cells.reverse();
         // Straight wherever that goes.
@@ -255,7 +261,7 @@ mod tests {
     /// as soon as the doors are open; and no way leads through a wall.
     #[test]
     fn every_guard_finds_the_way_to_the_start() {
-        for level in 1..Place::COUNT {
+        for level in 1..Place::count() {
             let mut app = game(Place(level));
             app.world_mut().resource_mut::<Tuning>().foes.blind = true;
             run(&mut app, 0.3);

@@ -1,7 +1,5 @@
-//! The levels, drawn as maps: a letter is a square of two by two metres,
-//! north is up. What a letter stands for is in [`common`], and beside each
-//! map for what only that level has. Everything that has to happen in some
-//! order goes by flags, see `mission`.
+//! Builds a level from its [`Plan`]: walls and roofs, doors and lamps, what
+//! lies about and who stands guard.
 //!
 //! The tests walk through every level: one that cannot be finished fails.
 
@@ -10,11 +8,11 @@ use bevy::prelude::*;
 
 use crate::{
     foes::Post,
-    guns::{CARBINE, LIFTER, PISTOL, RIFLE, SHOTGUN},
     harm::{Layer, Solid, Surface},
-    items::{self, Item},
+    items,
     look::{Drawn, Finish, Model, NoShadow},
-    mission::{Checkpoint, Door, EXIT, Raises, Scenery, Switch, Target, Zone},
+    mission::{Checkpoint, Door, Raises, Scenery, Switch, Target, Zone},
+    plan::{Guard, Level, Plan, SIDE, Thing},
     props::{self, Kind},
     scenery::{self, Face, Wear, beside, slab},
     shapes::{Shape, srgb},
@@ -23,297 +21,15 @@ use crate::{
     yard::{built, fixed},
 };
 
-pub struct Level {
-    pub name: &'static str,
-    pub mood: Mood,
-    /// What one starts with, and how many rounds beside those loaded.
-    pub arms: &'static [(usize, u32)],
-    /// What to do, and the flag that says it is done; the last is `EXIT`.
-    pub steps: &'static [(&'static str, &'static str)],
-    walls: (Finish, [f32; 3]),
-    legend: &'static [(char, Thing)],
-    map: &'static str,
-}
-
-const RED: [f32; 3] = [0.90, 0.12, 0.08];
-
-pub static LEVELS: [Level; 3] = [
-    Level {
-        name: "1  Depot",
-        mood: Mood::Afternoon,
-        arms: &[(PISTOL, 0)],
-        steps: &[("Take the carbine", "carbine"), ("Find the red key in the office", "red key"), ("Leave through the red gate", EXIT)],
-        walls: (Finish::Brick, [0.60, 0.36, 0.28]),
-        legend: &[('G', Thing::Prize(Item::Gun(CARBINE), "carbine")), ('K', Thing::Prize(Item::Key(RED), "red key")), ('R', Thing::Door(Some("red key"), RED))],
-        map: "
-##########################
-#....bb....EE....bb.....m#
-#...x......EE......x.....#
-#......f.........f.......#
-#..c......x..x......c....#
-#..C.........f......C..2.#
-############RR############
-#.2.C......!!......#,,K,,#
-#...c...x......x...#,o,,,#
-#....f.............D,,f,,#
-#.......x..f...x...#,,,o,#
-#.b................#a,,c,#
-#.bb....x......x...#######
-#..........f..........n..#
-######D############w######
-#,,,,,,,,#,,,,,,,,,,,,,,,#
-#,o,c,,,o#,,o,,c,,,,o,,2,#
-#,,,C,g,,D,,,f,C,,,,,,,m,#
-#,,,,,,,,#,,,,,,,,,,f,,,,#
-#,,o,,o,,#,o,,,,,,,o,,,,,#
-##########,,,,C,,,,,,,,,,#
-#........###D#############
-#..d..........x......c...#
-#.....t.....G.........C..#
-#....S.......x........n..#
-##########################",
-    },
-    Level {
-        name: "2  Fuel store",
-        mood: Mood::Night,
-        arms: &[(PISTOL, 0), (CARBINE, 60)],
-        steps: &[("Blow up the fuel", "fuel"), ("They are awake: get out by the south gate", EXIT)],
-        walls: (Finish::Concrete, [0.62, 0.60, 0.55]),
-        legend: &[
-            ('T', Thing::Target("fuel")),
-            ('Y', Thing::Door(Some("fuel"), [0.85, 0.60, 0.10])),
-            ('r', Thing::Guard { leash: 20.0, waits: Some("fuel"), group: None }),
-            ('s', Thing::Item(Item::Gun(SHOTGUN))),
-        ],
-        map: "
-##############################
-#*..T..b.#,,,,,,,,,,#.b..T..*#
-#.x......#,o,,,T,,o,#......x.#
-#....f...D,,,,,,,,,,D...f....#
-#..c.....#,,f,,,,,,,#.....c..#
-#.C...x..#,,,C,,C,f,#..x...C.#
-#........#,o,,,,,,o,#........#
-#b......*####DD######*......b#
-#..............!.............#
-#...=H.....x.....x.....H=....#
-#...==<...........m...>==....#
-#........................f...#
-#*...x....c...*....x........*#
-##w####...C........C...####w##
-#,,,,,,#....f......f..#,,,,,,#
-#,o,2,,D..x.......x...D,,o,3,#
-#,,,a,,#......b.b.....#,m,,c,#
-#,n,C,,#..............#,,,,,,#
-########*.x...S.s.x..*########
-#,,,,,,#..............#,,,,,,#
-#,r,,r,Y....x...x.....Y,r,,r,#
-#,,,,,,#..............#,,,,,,#
-##############YY##############
-#...........*EEEE*...........#
-##############################",
-    },
-    Level {
-        name: "3  Relay station",
-        mood: Mood::Overcast,
-        arms: &[(PISTOL, 0), (SHOTGUN, 14), (CARBINE, 90), (RIFLE, 15)],
-        steps: &[
-            ("Start the west generator", "west power"),
-            ("Start the east generator", "east power"),
-            ("Send the signal from the station", "signal"),
-            ("Hold the station", "attack"),
-            ("Leave to the north", EXIT),
-        ],
-        walls: (Finish::Concrete, [0.50, 0.54, 0.56]),
-        legend: &[
-            ('L', Thing::Switch("west power", "start the west generator")),
-            ('R', Thing::Switch("east power", "start the east generator")),
-            ('P', Thing::Switch("signal", "send the signal")),
-            ('W', Thing::Door(Some("west power"), [0.15, 0.45, 0.75])),
-            ('U', Thing::Door(Some("east power"), [0.15, 0.45, 0.75])),
-            ('Q', Thing::Door(Some("signal"), [0.85, 0.60, 0.10])),
-            ('Z', Thing::Door(Some("attack"), [0.15, 0.60, 0.25])),
-            ('q', Thing::Guard { leash: 25.0, waits: Some("signal"), group: Some("attack") }),
-            ('l', Thing::Item(Item::Gun(LIFTER))),
-        ],
-        map: "
-################################
-#....x.......EEEE.......x......#
-#..c....x..............x....c..#
-#..............................#
-###############ZZ###############
-#,,,,,,#,,,,,,,,,,,,,,,,#,,,,,,#
-#,q,,,,Q,o,,,c,,,,c,,o,,Q,,,,q,#
-#,,,,q,#,,,,,,,,P,,,,,,,#,q,,,,#
-#,o,,,,#,,C,,,,,,,,,,C,,#,,,,o,#
-#,,,,,,Q,,,,c,,,,,,c,,,,Q,,,,,,#
-#,,,,,,#,m,,,,,l,,,,,,3,#,,,,,,#
-########,,,,,C,,,,C,,,,,########
-#......#,o,,,,,,,,,,,,o,#......#
-#..f...#,,a,,,,!!,,,,2,,#...f..#
-#......########WW########......#
-#..x...########,,########...x..#
-#......########UU########......#
-#..........x........x..........#
-#.x..........................x.#
-#....==H.....x....x.....H==....#
-#....===<..............>===....#
-#..............................#
-#####D####....b.....b....###D###
-#,,,,,,,o#..x..........x.#,,o,,#
-#,f,,c,,,#.....c....C....#,,f,,#
-#,,,,,,,,w...x....x......wc,,,,#
-#,,,,,,2,#......f........#,,,,,#
-#,,,,L,,,#...............#a,R,,#
-##########...x......x....#######
-#.n..........................4.#
-#.....x........S........x......#
-################################",
-    },
-];
-
 /// Health comes back by itself only up to here; the rest is lying about.
 pub const MENDS: f32 = 35.0;
 
-/// m: a square's side, the walls' height, a door's, a platform's.
-const SIDE: f32 = 2.0;
+/// m: the walls' height, a door's, a platform's.
 const HIGH: f32 = 3.2;
 const DOOR: f32 = 2.3;
 const RAISED: f32 = 1.5;
 
-/// What a letter on a map stands for.
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Thing {
-    Wall,
-    Window,
-    /// Outside; under a roof; on a platform.
-    Open,
-    Roofed,
-    Raised,
-    /// Up to a platform, this way on the map: x east, y south.
-    Stairs(i32, i32),
-    /// Chest high concrete, to be behind.
-    Cover,
-    Lamp,
-    /// Outside, on a pole.
-    Lantern,
-    /// Opens by itself, or when the flag is up; its colour.
-    Door(Option<&'static str>, [f32; 3]),
-    Start,
-    Check,
-    /// To enter it raises the flag.
-    Zone(&'static str),
-    /// Goes no further than the leash; comes when `waits` is up; raises
-    /// `group` with the last of the others in it.
-    Guard { leash: f32, waits: Option<&'static str>, group: Option<&'static str> },
-    /// The same, up on a platform.
-    Lookout,
-    Item(Item),
-    /// One that raises a flag.
-    Prize(Item, &'static str),
-    Prop(Kind),
-    Crates,
-    /// Drums to blow up; the flag is for all of them.
-    Target(&'static str),
-    Switch(&'static str, &'static str),
-}
-
-fn common(letter: char) -> Option<Thing> {
-    Some(match letter {
-        '#' => Thing::Wall,
-        'w' => Thing::Window,
-        '.' => Thing::Open,
-        ',' => Thing::Roofed,
-        '=' => Thing::Raised,
-        '^' => Thing::Stairs(0, -1),
-        'v' => Thing::Stairs(0, 1),
-        '<' => Thing::Stairs(-1, 0),
-        '>' => Thing::Stairs(1, 0),
-        'x' => Thing::Cover,
-        'o' => Thing::Lamp,
-        '*' => Thing::Lantern,
-        'D' => Thing::Door(None, [0.35, 0.38, 0.40]),
-        'S' => Thing::Start,
-        '!' => Thing::Check,
-        'E' => Thing::Zone(EXIT),
-        'f' => Thing::Guard { leash: 6.0, waits: None, group: None },
-        'H' => Thing::Lookout,
-        'm' => Thing::Item(Item::Health(35.0)),
-        'a' => Thing::Item(Item::Armour(50.0)),
-        'n' => Thing::Item(Item::Grenades(2)),
-        '2' => Thing::Item(Item::Rounds(CARBINE, 30)),
-        '3' => Thing::Item(Item::Rounds(SHOTGUN, 7)),
-        '4' => Thing::Item(Item::Rounds(RIFLE, 10)),
-        'c' => Thing::Prop(Kind::Crate),
-        'C' => Thing::Crates,
-        'b' => Thing::Prop(Kind::Fuel),
-        'g' => Thing::Prop(Kind::Gas),
-        'd' => Thing::Prop(Kind::Drum),
-        't' => Thing::Prop(Kind::Tyre),
-        _ => return None,
-    })
-}
-
-/// A map, read.
-struct Plan {
-    wide: i32,
-    deep: i32,
-    things: Vec<Thing>,
-}
-
 impl Plan {
-    fn read(level: &Level) -> Self {
-        let rows: Vec<&str> = level.map.trim().lines().collect();
-        let wide = rows[0].len();
-        let things = rows
-            .iter()
-            .enumerate()
-            .flat_map(|(z, row)| {
-                assert_eq!(row.len(), wide, "{}: row {z} is not as wide as the first", level.name);
-                row.chars().map(move |c| level.legend.iter().find(|l| l.0 == c).map(|l| l.1).or_else(|| common(c)).unwrap_or_else(|| panic!("{}: row {z} has a {c:?}, which means nothing", level.name)))
-            })
-            .collect();
-        Self { wide: wide as i32, deep: rows.len() as i32, things }
-    }
-
-    /// Outside of the map all is wall.
-    fn at(&self, x: i32, z: i32) -> Thing {
-        if (0..self.wide).contains(&x) && (0..self.deep).contains(&z) { self.things[(z * self.wide + x) as usize] } else { Thing::Wall }
-    }
-
-    fn all(&self) -> impl Iterator<Item = (i32, i32, Thing)> + '_ {
-        self.things.iter().enumerate().map(|(i, t)| (i as i32 % self.wide, i as i32 / self.wide, *t))
-    }
-
-    /// The middle of a square, on the ground.
-    fn spot(&self, x: i32, z: i32) -> Vec3 {
-        Vec3::new((x as f32 + 0.5 - self.wide as f32 / 2.0) * SIDE, 0.0, (z as f32 + 0.5 - self.deep as f32 / 2.0) * SIDE)
-    }
-
-    /// Which squares have a roof: those that say so, and what stands
-    /// beside them that is neither wall nor open.
-    fn roofs(&self) -> Vec<bool> {
-        let mut roofs: Vec<Option<bool>> = self
-            .things
-            .iter()
-            .map(|t| match t {
-                Thing::Roofed | Thing::Lamp => Some(true),
-                Thing::Open | Thing::Lantern | Thing::Raised | Thing::Lookout | Thing::Stairs(..) | Thing::Wall | Thing::Window | Thing::Door(..) => Some(false),
-                _ => None,
-            })
-            .collect();
-        while roofs.contains(&None) {
-            let before = roofs.clone();
-            for (i, roof) in roofs.iter_mut().enumerate().filter(|(_, r)| r.is_none()) {
-                let (x, z) = (i as i32 % self.wide, i as i32 / self.wide);
-                let beside = [(-1, 0), (1, 0), (0, -1), (0, 1)].map(|(a, b)| (x + a, z + b));
-                let known = |p: &(i32, i32)| !matches!(self.at(p.0, p.1), Thing::Wall | Thing::Window | Thing::Door(..));
-                *roof = beside.iter().filter(|p| known(p)).find_map(|p| before[(p.1 * self.wide + p.0) as usize]);
-            }
-            assert!(before != roofs, "a thing is walled in");
-        }
-        roofs.into_iter().map(|r| r == Some(true)).collect()
-    }
-
     /// How far it is from a point to the nearest thing that is built, up
     /// to a metre: for the shade it is in.
     fn gap(&self, roofs: &[bool], p: Vec3) -> f32 {
@@ -377,7 +93,7 @@ fn lamp(color: Vec3, size: f32) -> Model {
 
 /// Puts a level up; returns where one starts.
 pub fn build(c: &mut Commands, level: &Level) -> Vec3 {
-    let plan = Plan::read(level);
+    let plan = &level.plan;
     let at = Transform::from_translation;
     let up = |y: f32| Vec3::Y * y;
     let (grey, sand) = (srgb(0.55, 0.54, 0.51), srgb(0.62, 0.53, 0.40));
@@ -393,7 +109,7 @@ pub fn build(c: &mut Commands, level: &Level) -> Vec3 {
     let roofs = plan.roofs();
     let roofed = |x: i32, z: i32| roofs[(z * plan.wide + x) as usize];
     let gap = |p: Vec3| plan.gap(&roofs, p);
-    let number = LEVELS.iter().position(|l| l.name == level.name).unwrap_or(0) as i32;
+    let number = level.seed();
 
     // One stands on more than there is to see.
     let ground = slab(up(-0.5), Vec3::new(wide + 8.0, 1.0, deep + 8.0), sand, Wear::Ground, &gap);
@@ -467,7 +183,7 @@ pub fn build(c: &mut Commands, level: &Level) -> Vec3 {
         let loosely = |off: Vec3| at(spot + off).with_rotation(Quat::from_rotation_y((chance - 0.5) * 0.7));
         let mut put = |kind: Kind, off: Vec3| props::spawn(c, kind, loosely(off + up(kind.half_height() + 0.018)));
         match thing {
-            Thing::Wall | Thing::Open | Thing::Roofed | Thing::Raised => {}
+            Thing::Wall | Thing::Open | Thing::Roofed | Thing::Raised | Thing::Way(..) => {}
             Thing::Window => {
                 fixed(c, faces(0.5), Vec3::new(SIDE, 1.0, 0.3), 0.0, finish, color, Surface::Concrete);
                 fixed(c, faces((2.2 + HIGH) / 2.0), Vec3::new(SIDE, HIGH - 2.2, 0.3), 0.0, finish, color, Surface::Concrete);
@@ -532,8 +248,13 @@ pub fn build(c: &mut Commands, level: &Level) -> Vec3 {
                 shape.cuboid(Transform::IDENTITY, Vec3::new(SIDE - 0.1, 0.02, SIDE - 0.1), srgb(0.10, 0.62, 0.22));
                 c.spawn((Zone(zone()), Raises(flag), Scenery, at(spot + up(1.0)), Visibility::default())).with_child((Drawn::new(Model::one(Finish::Glow, shape)), at(up(-0.99)), Visibility::default()));
             }
-            Thing::Guard { leash, waits, group } => {
-                let mut post = c.spawn((Post { leash, waits, once: true, ..default() }, Scenery, at(spot)));
+            Thing::Trip(flag) => {
+                c.spawn((Zone(zone()), Raises(flag), Scenery, at(spot + up(1.0))));
+            }
+            Thing::Guard(Guard { leash, waits, group, faces, round }) => {
+                let faces = faces.map(|(x, z)| (-x as f32).atan2(-z as f32));
+                let round = round.map(|n| plan.round(n).into_iter().map(|(x, z)| plan.spot(x, z)).collect()).unwrap_or_default();
+                let mut post = c.spawn((Post { leash, waits, faces, round, once: true, ..default() }, Scenery, at(spot)));
                 if let Some(flag) = group {
                     post.insert(Raises(flag));
                 }
@@ -578,117 +299,33 @@ const LAMP: f32 = 260_000.0;
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{HashMap, HashSet, VecDeque};
-
     use super::*;
     use crate::{
+        check::ways,
         controls::Intent,
         foes::Foe,
+        guns::{CARBINE, PISTOL},
         harm::{How, Hurt},
         mission::{Mission, Place, Travel},
+        plan,
         player::Player,
         tests::{game, run},
         tuning::Tuning,
         walker::Walker,
     };
 
-    type Square = (i32, i32);
-
-    /// One can stand there, with those flags up.
-    fn free(plan: &Plan, flags: &HashSet<&str>, (x, z): Square) -> bool {
-        match plan.at(x, z) {
-            Thing::Wall | Thing::Window | Thing::Cover | Thing::Lantern | Thing::Crates | Thing::Prop(_) | Thing::Target(_) | Thing::Switch(..) => false,
-            Thing::Door(needs, _) => needs.is_none_or(|f| flags.contains(f)),
-            _ => true,
-        }
-    }
-
-    /// From one square to the next: up only by the stairs.
-    fn passes(plan: &Plan, from: Square, to: Square) -> bool {
-        let way = (to.0 - from.0, to.1 - from.1);
-        let high = |s: Square| matches!(plan.at(s.0, s.1), Thing::Raised | Thing::Lookout);
-        let along = |s: Square| if let Thing::Stairs(x, z) = plan.at(s.0, s.1) { Some((x, z) == way || (-x, -z) == way) } else { None };
-        match (along(from), along(to)) {
-            (None, None) => high(from) == high(to),
-            (a, b) => a.unwrap_or(true) && b.unwrap_or(true),
-        }
-    }
-
-    /// Everywhere one gets to, and from where.
-    fn ways(plan: &Plan, flags: &HashSet<&str>, from: Square) -> HashMap<Square, Square> {
-        let mut came = HashMap::from([(from, from)]);
-        let mut next = VecDeque::from([from]);
-        while let Some(s) = next.pop_front() {
-            for (a, b) in [(0, -1), (1, 0), (0, 1), (-1, 0)] {
-                let to = (s.0 + a, s.1 + b);
-                if !came.contains_key(&to) && free(plan, flags, to) && passes(plan, s, to) {
-                    came.insert(to, s);
-                    next.push_back(to);
-                }
-            }
-        }
-        came
-    }
-
-    fn find(plan: &Plan, wanted: impl Fn(Thing) -> bool) -> Vec<Square> {
-        plan.all().filter(|(.., t)| wanted(*t)).map(|(x, z, _)| (x, z)).collect()
-    }
-
-    /// Where to go for a flag: any square on or beside what raises it.
-    fn sources(plan: &Plan, flag: &str) -> Vec<Square> {
-        find(plan, |t| match t {
-            Thing::Zone(f) | Thing::Prize(_, f) | Thing::Target(f) | Thing::Switch(f, _) => f == flag,
-            Thing::Guard { group, .. } => group == Some(flag),
-            _ => false,
-        })
-    }
-
-    #[test]
-    fn every_level_can_be_finished_on_paper() {
-        for level in &LEVELS {
-            let plan = Plan::read(level);
-            let starts = find(&plan, |t| t == Thing::Start);
-            assert_eq!(starts.len(), 1, "{}", level.name);
-            assert_eq!(level.steps.last().unwrap().1, EXIT);
-            for i in 0..plan.wide.max(plan.deep) {
-                for (x, z) in [(i.min(plan.wide - 1), 0), (i.min(plan.wide - 1), plan.deep - 1), (0, i.min(plan.deep - 1)), (plan.wide - 1, i.min(plan.deep - 1))] {
-                    assert_eq!(plan.at(x, z), Thing::Wall, "{}: a hole at {x}, {z}", level.name);
-                }
-            }
-            let mut flags = HashSet::new();
-            for (_, flag) in level.steps {
-                let reached = ways(&plan, &flags, starts[0]);
-                let sources = sources(&plan, flag);
-                assert!(!sources.is_empty(), "{}: nothing raises {flag}", level.name);
-                // Who waits for a flag comes out by themselves.
-                flags.insert(*flag);
-                let after = ways(&plan, &flags, starts[0]);
-                let waits = |s: &Square| matches!(plan.at(s.0, s.1), Thing::Guard { .. });
-                for s in &sources {
-                    let near = |ways: &HashMap<Square, Square>| [(0, 0), (0, 1), (1, 0), (0, -1), (-1, 0)].iter().any(|d| ways.contains_key(&(s.0 + d.0, s.1 + d.1)));
-                    assert!(near(&reached) || (waits(s) && near(&after)), "{}: no way to {flag} at {s:?}", level.name);
-                }
-            }
-            // And nothing is put where nobody can get it.
-            let reached = ways(&plan, &flags, starts[0]);
-            for s in find(&plan, |t| matches!(t, Thing::Item(_) | Thing::Guard { .. } | Thing::Lookout | Thing::Check)) {
-                assert!(reached.contains_key(&s), "{}: no way to {:?} at {s:?}", level.name, plan.at(s.0, s.1));
-            }
-        }
-    }
-
     /// Walks where the map says, presses and takes what the steps ask for.
     /// Guards are blind and fall when met: this is about the way.
     fn play(number: usize) {
-        let level = &LEVELS[number - 1];
-        let plan = Plan::read(level);
+        let level = plan::get(number - 1).unwrap();
+        let plan = &level.plan;
         let mut app = game(Place(number));
         {
             let mut tuning = app.world_mut().resource_mut::<Tuning>();
             (tuning.foes.blind, tuning.world.unhurt) = (true, true);
         }
         run(&mut app, 0.5);
-        for (text, flag) in level.steps {
+        for (text, flag) in &level.steps {
             let mut spent = 0;
             while !app.world().resource::<Mission>().up(flag) {
                 spent += 1;
@@ -702,14 +339,13 @@ mod tests {
                 // The marker is what a player would follow.
                 let marker = world.resource::<Mission>().marker;
                 let flags = world.resource::<Mission>().flags.iter().copied().collect();
-                let square = |p: Vec3| ((p.x / SIDE + plan.wide as f32 / 2.0).floor() as i32, (p.z / SIDE + plan.deep as f32 / 2.0).floor() as i32);
-                let from = square(here);
+                let from = plan.square(here);
                 let mut go = Vec3::ZERO;
                 let mut look = Vec3::NEG_Z;
                 if let Some(to) = marker {
                     look = to - here;
-                    let ways = ways(&plan, &flags, from);
-                    let goal = square(to);
+                    let ways = ways(plan, &flags, from);
+                    let goal = plan.square(to);
                     let end = [(0, 0), (0, 1), (1, 0), (0, -1), (-1, 0)].iter().map(|d| (goal.0 + d.0, goal.1 + d.1)).find(|s| ways.contains_key(s));
                     if let Some(mut s) = end {
                         while ways[&s] != from && s != from {
@@ -744,7 +380,7 @@ mod tests {
         let world = app.world_mut();
         assert_eq!(*world.resource::<Place>(), next);
         assert!(!world.resource::<Mission>().over);
-        let expected = if next.0 == 0 { 0 } else { find(&Plan::read(&LEVELS[next.0 - 1]), |t| matches!(t, Thing::Door(..))).len() };
+        let expected = if next.0 == 0 { 0 } else { plan::get(next.0 - 1).unwrap().plan.find(|t| matches!(t, Thing::Door(..))).len() };
         assert_eq!(world.query::<&Door>().iter(world).count(), expected);
         let (walker, at) = world.query_filtered::<(&Walker, &Transform), With<Player>>().single(world).unwrap();
         assert!(walker.grounded && walker.feet(at.translation).y.abs() < 0.1);
@@ -765,6 +401,21 @@ mod tests {
         play(3);
     }
 
+    #[test]
+    fn the_harbour_can_be_walked_through() {
+        play(4);
+    }
+
+    #[test]
+    fn the_barracks_can_be_walked_through() {
+        play(5);
+    }
+
+    #[test]
+    fn the_fortress_can_be_walked_through() {
+        play(6);
+    }
+
     /// Moves the player, inside a step of the simulation: anywhere else it
     /// would be taken for a jerk and smoothed away.
     #[derive(Resource, Default)]
@@ -772,7 +423,11 @@ mod tests {
 
     /// The first level, with nobody who shoots.
     fn depot() -> App {
-        let mut app = game(Place(1));
+        quiet(1)
+    }
+
+    fn quiet(level: usize) -> App {
+        let mut app = game(Place(level));
         app.init_resource::<Put>().add_systems(FixedUpdate, |mut put: ResMut<Put>, mut players: Query<&mut Transform, With<Player>>| {
             if let (Some(to), Ok(mut at)) = (put.0.take(), players.single_mut()) {
                 at.translation = to;
@@ -806,10 +461,10 @@ mod tests {
     /// Up on what is chest high and down behind it, but not up a wall.
     #[test]
     fn cover_can_be_climbed_over_and_walls_cannot() {
-        let plan = Plan::read(&LEVELS[0]);
+        let plan = &plan::get(0).unwrap().plan;
         let open = |x, z| matches!(plan.at(x, z), Thing::Open);
         let mut app = depot();
-        let cover = find(&plan, |t| t == Thing::Cover).into_iter().find(|&(x, z)| open(x, z - 1) && open(x, z + 1) && open(x, z - 2)).unwrap();
+        let cover = plan.find(|t| t == Thing::Cover).into_iter().find(|&(x, z)| open(x, z - 1) && open(x, z + 1) && open(x, z - 2)).unwrap();
         let at = plan.spot(cover.0, cover.1);
         let went = act(&mut app, at + Vec3::Z * 1.2, 1.6, |t, i| (i.go, i.jump) = (Vec2::Y, (0.1..0.12).contains(&t)));
         let high = went.iter().map(|w| w.0.y).fold(0.0, f32::max);
@@ -817,18 +472,36 @@ mod tests {
         assert!((1.1..1.4).contains(&high), "{high} m up");
         assert!(last.z < at.z - 0.5 && last.y < 0.1, "at {last}, not beyond {at}");
 
-        let wall = find(&plan, |t| t == Thing::Wall).into_iter().find(|&(x, z)| z > 0 && open(x, z + 1) && open(x, z + 2)).unwrap();
+        let wall = plan.find(|t| t == Thing::Wall).into_iter().find(|&(x, z)| z > 0 && open(x, z + 1) && open(x, z + 2)).unwrap();
         let went = act(&mut app, plan.spot(wall.0, wall.1 + 1), 1.5, |_, i| (i.go, i.jump) = (Vec2::Y, true));
         let high = went.iter().map(|w| w.0.y).fold(0.0, f32::max);
         assert!((0.5..1.3).contains(&high), "{high} m up a wall");
     }
 
     #[test]
+    fn stairs_lead_up() {
+        for level in 2..=3 {
+            let plan = &plan::get(level - 1).unwrap().plan;
+            let mut app = quiet(level);
+            for (x, z, thing) in plan.all() {
+                let Thing::Stairs(a, b) = thing else { continue };
+                let way = Vec3::new(a as f32, 0.0, b as f32);
+                for aside in [-0.6, 0.0, 0.6] {
+                    let from = plan.spot(x, z) - way * 1.6 + Vec3::new(way.z, 0.0, way.x) * aside;
+                    let went = act(&mut app, from, 1.5, |_, i| i.go = Vec2::new(way.x, -way.z));
+                    let high = went.iter().map(|w| w.0.y).fold(0.0, f32::max);
+                    assert!(high > RAISED - 0.1, "level {level}: only {high} m up the stairs at {x}, {z}, {aside} aside; at {}", went.last().unwrap().0);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_run_goes_on_as_a_slide() {
-        let plan = Plan::read(&LEVELS[0]);
+        let plan = &plan::get(0).unwrap().plan;
         let mut app = depot();
         // Room to the north of it.
-        let (x, z) = find(&plan, |t| t == Thing::Open).into_iter().find(|&(x, z)| (0..6).all(|k| matches!(plan.at(x, z - k), Thing::Open))).unwrap();
+        let (x, z) = plan.find(|t| t == Thing::Open).into_iter().find(|&(x, z)| (0..6).all(|k| matches!(plan.at(x, z - k), Thing::Open))).unwrap();
         let went = act(&mut app, plan.spot(x, z), 2.6, |t, i| (i.go, i.run, i.crouch) = (Vec2::Y, true, t > 0.7));
         let slid: Vec<_> = went.iter().filter(|w| w.2).collect();
         assert!(slid.len() > 20, "{} steps", slid.len());
@@ -840,8 +513,8 @@ mod tests {
     #[test]
     fn the_dead_start_again_at_the_checkpoint_with_what_they_had() {
         let mut app = depot();
-        let plan = Plan::read(&LEVELS[0]);
-        let check = find(&plan, |t| t == Thing::Check)[0];
+        let plan = &plan::get(0).unwrap().plan;
+        let check = plan.find(|t| t == Thing::Check)[0];
         let there = plan.spot(check.0, check.1);
         let world = app.world_mut();
         let me = world.query_filtered::<Entity, With<Player>>().single(world).unwrap();

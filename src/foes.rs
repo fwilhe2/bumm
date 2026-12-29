@@ -41,11 +41,15 @@ pub struct Post {
     /// has happened.
     pub once: bool,
     pub fallen: bool,
+    /// Which way they look while nothing happens, rad: they stand still.
+    pub faces: Option<f32>,
+    /// Where they go round while nothing happens.
+    pub round: Vec<Vec3>,
 }
 
 impl Default for Post {
     fn default() -> Self {
-        Self { guard: None, vacant: 0.0, leash: f32::MAX, waits: None, once: false, fallen: false }
+        Self { guard: None, vacant: 0.0, leash: f32::MAX, waits: None, once: false, fallen: false, faces: None, round: Vec::new() }
     }
 }
 
@@ -54,6 +58,10 @@ pub struct Foe {
     pub health: f32,
     pub post: Vec3,
     pub leash: f32,
+    /// See [`Post`]; and the next one of the round.
+    pub faces: Option<f32>,
+    pub round: Vec<Vec3>,
+    pub turn: usize,
     /// Where they look, and how fast that turns, rad and rad/s.
     pub yaw: f32,
     spin: f32,
@@ -181,10 +189,13 @@ impl Plugin for FoesPlugin {
         app.add_message::<Fallen>()
             .init_resource::<wits::Squad>()
             .add_systems(FixedUpdate, (post, see, wits::think, act).chain().after(Surveying).before(Walking).before(Shooting))
-            .add_systems(FixedUpdate, suffer.after(Harming))
+            .add_systems(FixedUpdate, (suffer.after(Harming), settle))
             .add_systems(Update, (animate.in_set(Acting), clear));
     }
 }
+
+/// m: from here on guards are there; further than anybody sees.
+const NEAR: f32 = 62.0;
 
 /// How long a change of magazines takes, s.
 const RELOAD: f32 = 2.6;
@@ -196,6 +207,9 @@ pub fn spawn(commands: &mut Commands, at: Vec3, health: f32, seed: u32) -> Entit
         health,
         post: at,
         leash: f32::MAX,
+        faces: None,
+        round: Vec::new(),
+        turn: 0,
         yaw: dice.unit() * PI * 2.0,
         spin: 0.0,
         pitch: 0.0,
@@ -244,10 +258,18 @@ pub fn spawn(commands: &mut Commands, at: Vec3, health: f32, seed: u32) -> Entit
 }
 
 /// Somebody new comes when the last one has been gone for long enough.
-fn post(mut commands: Commands, time: Res<Time>, tuning: Res<Tuning>, mission: Res<Mission>, mut foes: Query<&mut Foe>, mut posts: Query<(&Transform, &mut Post)>, mut seed: Local<u32>) {
+fn post(mut commands: Commands, time: Res<Time>, tuning: Res<Tuning>, mission: Res<Mission>, players: Query<&Transform, (With<Player>, Without<Post>)>, mut foes: Query<&mut Foe>, mut posts: Query<(&Transform, &mut Post)>, mut seed: Local<u32>) {
     for (at, mut post) in &mut posts {
         if let Some(mut foe) = post.guard.and_then(|g| foes.get_mut(g).ok()) {
             foe.leash = post.leash;
+            if foe.faces.is_none() && let Some(yaw) = post.faces {
+                (foe.faces, foe.yaw) = (Some(yaw), yaw);
+            }
+            if foe.round.is_empty() && !post.round.is_empty() {
+                foe.round = post.round.clone();
+                // From wherever they stand on to the next.
+                foe.turn = (0..foe.round.len()).min_by(|a, b| foe.round[*a].distance(at.translation).total_cmp(&foe.round[*b].distance(at.translation))).unwrap_or(0);
+            }
             continue;
         }
         let first = post.guard.is_none();
@@ -256,6 +278,10 @@ fn post(mut commands: Commands, time: Res<Time>, tuning: Res<Tuning>, mission: R
             continue;
         }
         if post.waits.is_some_and(|flag| !mission.up(flag)) {
+            continue;
+        }
+        // In a large place nobody needs those who are far off yet.
+        if post.once && !players.iter().any(|p| p.translation.distance(at.translation) < NEAR) {
             continue;
         }
         post.vacant += time.delta_secs();
@@ -422,7 +448,8 @@ fn act(
             // Away from it, or far to go: they look where they run.
             Some(_) if rushes && wish != Vec3::ZERO => wish,
             Some((seen, _)) => (seen - here).with_y(0.0),
-            None => wish,
+            // On guard: that way.
+            None => foe.faces.filter(|_| wish == Vec3::ZERO).map_or(wish, |yaw| Quat::from_rotation_y(yaw) * Vec3::NEG_Z),
         };
         if look.length() > 0.05 {
             let to = (-look.x).atan2(-look.z);
@@ -575,6 +602,10 @@ fn fall(commands: &mut Commands, pose: &figure::Pose, dressed: bool, velocity: V
                 (Corpse(now), Loose, place, Visibility::default()),
                 (RigidBody::Dynamic, collider, Mass(mass), Friction::new(0.9), Layer::ragdoll(), Solid::of(Surface::Flesh)),
                 (LinearVelocity(velocity + (push * share / mass.max(8.0)).clamp_length_max(9.0)), AngularVelocity(spin.clamp_length_max(8.0)), AngularDamping(1.0), LinearDamping(0.1)),
+                // Joints make arms tremble on the spot, however long they have
+                // been lying: only getting somewhere counts, or nobody would
+                // ever come to rest, and each costs time for as long.
+                SleepThreshold { linear: 0.15, angular: 9.0 },
             ))
             .with_children(|c| {
                 for i in with {
@@ -756,6 +787,16 @@ fn animate(
     }
 }
 
+/// Some lie so that they never stop trembling: after a while less is asked
+/// of them to be at rest.
+fn settle(time: Res<Time>, mut corpses: Query<(&Corpse, &mut SleepThreshold)>) {
+    for (corpse, mut threshold) in &mut corpses {
+        if threshold.linear < 0.5 && time.elapsed_secs() - corpse.0 > 5.0 {
+            *threshold = SleepThreshold { linear: 0.6, angular: 30.0 };
+        }
+    }
+}
+
 /// What has fallen out of the world is gone.
 fn clear(mut commands: Commands, corpses: Query<(Entity, &Transform), With<Corpse>>) {
     for (entity, at) in &corpses {
@@ -818,6 +859,10 @@ mod tests {
                 let gap = a.transform_point(joint.local_anchor1().unwrap()).distance(b.translation);
                 assert!(gap < 0.05, "{what}: {gap} m between two bones");
             }
+            run(&mut app, 5.0);
+            let world = app.world_mut();
+            let awake = world.query_filtered::<&LinearVelocity, (With<Corpse>, Without<Sleeping>)>().iter(world).count();
+            assert_eq!(awake, 0, "{what}: not at rest");
         }
     }
 }

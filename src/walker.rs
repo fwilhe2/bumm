@@ -13,6 +13,8 @@ use crate::{
 
 /// How high a step can be taken without jumping, m.
 const STEP: f32 = 0.42;
+/// How far on it one gets with that at least, m.
+const FOOT: f32 = 0.11;
 /// The steepest ground one can stand on: the normal's y.
 const STEEP: f32 = 0.68;
 
@@ -304,7 +306,10 @@ fn walk(time: Res<Time>, gravity: Res<Gravity>, tuning: Res<Tuning>, space: Move
                 // Something in the way: is it only a step? Up, on, down.
                 let rise = space.cast_move(&shape, start, Quat::IDENTITY, Vec3::Y * STEP, skin, &filter).map_or(STEP, |h| h.distance);
                 let mut unused = Vec::new();
-                let over = slide(start + Vec3::Y * rise, flat, &mut unused).position;
+                // Slow against a step one would only touch its edge, and
+                // stand there for good: a foot is set down further on.
+                let on = flat.normalize_or_zero() * flat.length().max(FOOT / dt);
+                let over = slide(start + Vec3::Y * rise, on, &mut unused).position;
                 if gained(over) > gained(end) + 0.2 * asked
                     && let Some(down) = space.cast_move(&shape, over, Quat::IDENTITY, Vec3::NEG_Y * (rise + 0.05), skin, &filter)
                     && down.normal1.y > 0.5

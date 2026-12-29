@@ -4,7 +4,7 @@
 //!   when, in the game's own seconds (then out.png, out-2.png and so on).
 //! - `BUMM_POSE=x,y,z,yaw,pitch` puts the camera there, away from the
 //!   player; `BUMM_START=x,z,yaw,pitch` the player; `BUMM_LEVEL=1` starts
-//!   in that level, 0 in the yard.
+//!   in that level, 0 in the yard, `BUMM_LEVEL=my.ron` in that file's.
 //! - `BUMM_WATCH=n,far,turn,up` keeps the camera on the nth opponent, so far
 //!   from them, m, turned round them, rad, and so high, m; also when they
 //!   have fallen. Several of these, with `;` between them, are for one

@@ -18,7 +18,7 @@ use crate::{
     walker::{Walker, Walking},
 };
 
-#[derive(Component, Clone, Copy, PartialEq, Debug)]
+#[derive(Component, Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Item {
     Health(f32),
     Armour(f32),

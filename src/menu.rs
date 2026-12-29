@@ -5,9 +5,11 @@ use bevy::prelude::*;
 
 use crate::{
     controls::Playing,
+    editor::Editor,
     lens::Quality,
     mission::{Mission, Place},
     photo::Photo,
+    plan,
     settings::{Best, clock},
     sound::Muted,
 };
@@ -29,8 +31,26 @@ impl Default for Menu {
 
 impl Menu {
     pub fn step(&mut self, by: i32) {
-        self.chosen = Place((self.chosen.0 as i32 + by).rem_euclid(Place::COUNT as i32) as usize);
+        let all = places();
+        let now = all.iter().position(|p| *p == self.chosen).unwrap_or(0);
+        self.chosen = all[(now as i32 + by).rem_euclid(all.len() as i32) as usize];
     }
+}
+
+/// All there are, as they are listed: what the editor tries, if it does, the
+/// levels, one's own after them, and the yard.
+fn places() -> Vec<Place> {
+    let trial = plan::trial().map(|_| Place::TRIAL);
+    trial.into_iter().chain((1..Place::count()).chain([0]).map(Place)).collect()
+}
+
+/// How many of them are shown at once.
+const ROWS: usize = 6;
+
+/// So many that the chosen one is among them, in the middle if it can be.
+fn window(chosen: usize, all: usize) -> std::ops::Range<usize> {
+    let first = chosen.saturating_sub(ROWS / 2).min(all.saturating_sub(ROWS));
+    first..(first + ROWS).min(all)
 }
 
 const HELP: &str = "                 mouse + keys      keys alone         Xbox pad
@@ -102,25 +122,50 @@ fn page(menu: &Menu, place: Place, mission: &Mission, best: &Best, now: &str) ->
     } else {
         format!("bumm: paused\n\n{}", mission.step().map_or(String::new(), |(what, _)| format!(" {what}.\n\n")))
     };
-    for i in (1..Place::COUNT).chain([0]) {
-        let p = Place(i);
+    let all = places();
+    let rows = window(all.iter().position(|p| *p == menu.chosen).unwrap_or(0), all.len());
+    let more = |there: bool| if there { "     …\n" } else { "" };
+    text += more(rows.start > 0);
+    for p in all[rows.clone()].iter().copied() {
         let mark = if p == menu.chosen { ">" } else { " " };
         let here = if p == place && mission.time > 0.0 && !mission.over { "   (you are here)" } else { "" };
         let time = best.of(p).map_or(String::new(), |t| format!("   best {}", clock(t)));
-        text += &format!(" {mark} {}{time}{here}\n", p.name());
+        let trial = if p == Place::TRIAL { "from the editor: " } else { "" };
+        text += &format!(" {mark} {trial}{}{time}{here}\n", p.name());
     }
+    text += more(rows.end < all.len());
     let go = if menu.chosen == place && !mission.over && mission.time > 0.0 { "go on" } else { "start" };
     let photo = if mission.time > 0.0 { "     P, Y: take pictures" } else { "" };
-    text + &format!("\n Up, down, wheel: choose     Enter, a click, A: {go}{photo}     L, X: who made what\n\n\n{HELP}\n\n {now}")
+    text + &format!("\n Up, down, wheel: choose     Enter, a click, A: {go}{photo}\n F4: make levels of your own     L, X: who made what\n\n{HELP}\n\n {now}")
 }
 
-fn write(playing: Res<Playing>, menu: Res<Menu>, place: Res<Place>, mission: Res<Mission>, photo: Res<Photo>, best: Res<Best>, quality: Res<Quality>, muted: Res<Muted>, mut shown: Single<&mut Visibility, With<Page>>, mut words: Single<&mut Text, With<Words>>) {
-    shown.set_if_neq(if playing.0 || photo.on { Visibility::Hidden } else { Visibility::Inherited });
+fn write(playing: Res<Playing>, menu: Res<Menu>, place: Res<Place>, mission: Res<Mission>, photo: Res<Photo>, editor: Res<Editor>, best: Res<Best>, quality: Res<Quality>, muted: Res<Muted>, mut shown: Single<&mut Visibility, With<Page>>, mut words: Single<&mut Text, With<Words>>) {
+    shown.set_if_neq(if playing.0 || photo.on || editor.open { Visibility::Hidden } else { Visibility::Inherited });
     if !playing.0 {
         let now = format!("{}, sound: {}", quality.name(), if muted.0 { "off" } else { "on" });
         let new = page(&menu, *place, &mission, &best, &now);
         if words.0 != new {
             words.0 = new;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_chosen_place_is_always_on_the_page() {
+        for all in 1..30 {
+            for chosen in 0..all {
+                let rows = window(chosen, all);
+                assert!(rows.contains(&chosen) && rows.len() == all.min(ROWS), "{chosen} of {all}: {rows:?}");
+            }
+        }
+        let mut menu = Menu::default();
+        for _ in 0..places().len() {
+            menu.step(1);
+        }
+        assert_eq!(menu.chosen, Place(1));
     }
 }

@@ -26,7 +26,7 @@ use crate::textures::{fbm, noise};
 const UNIT: f32 = 1000.0;
 const SKY_SIZE: usize = 768;
 
-#[derive(Resource, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Resource, Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub enum Mood {
     #[default]
     Afternoon,

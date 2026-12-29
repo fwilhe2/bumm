@@ -14,7 +14,7 @@ use crate::{
 
 /// A material, shared by everything that wears it; its colour comes from
 /// the shapes' vertices.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Finish {
     /// Painted sheet metal, scratched here and there.
     Paint,

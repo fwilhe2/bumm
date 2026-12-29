@@ -212,6 +212,23 @@ pub fn think(
                     goal = any(&ways, feet, 7.0, foe).unwrap_or(here);
                 }
             }
+            None if foe.faces.is_some() => {
+                walker.crouch = false;
+                foe.think = 1.0;
+                goal = foe.post;
+            }
+            None if !foe.round.is_empty() => {
+                walker.crouch = false;
+                // Their post goes with them: wherever they are is where a
+                // fight finds them.
+                foe.post = foe.round[foe.turn % foe.round.len()];
+                goal = foe.post;
+                foe.think = 0.4;
+                if goal.with_y(0.0).distance(here.with_y(0.0)) < 1.1 {
+                    foe.turn += 1;
+                    foe.think = 1.2 + 2.2 * foe.dice.unit();
+                }
+            }
             None => {
                 walker.crouch = false;
                 foe.think = 3.0 + 5.0 * foe.dice.unit();
@@ -292,6 +309,7 @@ fn lob(space: &SpatialQuery, from: Vec3, to: Vec3, gravity: f32) -> Option<Vec3>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plan::{Guard, Thing};
     use crate::{
         foes::Post,
         guns::Fired,
@@ -318,10 +336,11 @@ mod tests {
         app.init_resource::<Shots>().add_systems(Update, |mut shots: ResMut<Shots>, mut fired: MessageReader<Fired>| shots.0 += fired.read().count());
         app.world_mut().resource_mut::<Tuning>().world.unhurt = true;
         run(&mut app, 1.0);
-        // In the open, some way from where most of them are.
+        // In the open, some way off, where most of them see it.
         let world = app.world_mut();
         let posts: Vec<Vec3> = world.query_filtered::<&Transform, With<Post>>().iter(world).map(|t| t.translation).filter(|p| p.y < 0.5).collect();
-        let crowd = |p: Vec3| posts.iter().filter(|q| (7.0..20.0).contains(&q.distance(p))).count();
+        let plan = &Place(level).level().unwrap().plan;
+        let crowd = |p: Vec3| posts.iter().filter(|q| (7.0..20.0).contains(&q.distance(p))).map(|q| plan.square(*q)).filter(|s| !matches!(plan.at(s.0, s.1), Thing::Guard(Guard { waits: Some(_), .. })) && crate::check::watches(plan, *s, plan.at(s.0, s.1), plan.square(p))).count();
         let ways = world.resource::<Ways>();
         let place = posts.iter().flat_map(|p| ways.about(*p, 12.0)).filter(|a| !a.2).max_by_key(|a| crowd(a.0)).unwrap().0;
         world.resource_mut::<Put>().0 = Some(place + Vec3::Y * 0.95);
@@ -376,5 +395,20 @@ mod tests {
     #[test]
     fn a_squad_fights_from_cover_in_the_relay_station() {
         fight(3);
+    }
+
+    #[test]
+    fn at_the_harbour_they_fight_from_cover() {
+        fight(4);
+    }
+
+    #[test]
+    fn in_the_barracks_they_fight_from_cover() {
+        fight(5);
+    }
+
+    #[test]
+    fn in_the_fortress_they_fight_from_cover() {
+        fight(6);
     }
 }

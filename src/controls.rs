@@ -115,12 +115,12 @@ impl Plugin for ControlsPlugin {
         app.init_resource::<Look>()
             .init_resource::<Device>()
             .insert_resource(Playing(crate::tools::scripted() || std::env::var_os("BUMM_LEVEL").is_some()))
-            .add_systems(PreUpdate, (pause.run_if(not(any_with_component::<Curtain>)), read, order).chain().after(bevy::input::InputSystems).after(crate::tools::press))
+            .add_systems(PreUpdate, (pause.run_if(not(any_with_component::<Curtain>).and_then(crate::editor::closed)), read, order).chain().after(bevy::input::InputSystems).after(crate::tools::press))
             .add_systems(Update, full_screen);
     }
 }
 
-fn pause(
+pub fn pause(
     mouse: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&Gamepad>,
